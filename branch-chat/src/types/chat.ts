@@ -25,6 +25,7 @@ export interface SideThread {
   id: number
   chat: string
   sourceId: number
+  paragraph?: number
   quote: string
   messages: Message[]
 }

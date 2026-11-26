@@ -14,69 +14,59 @@ import {
   type SelectionPopup,
   type SideThread,
 } from './types/chat'
+import { isStorageBlocked, loadFromStorage, saveToStorage } from './utils/storage'
+import { DARK_THEME_CLASSES, LIGHT_THEME_CLASSES } from './utils/theme'
 
 export default function App() {
+  // 1. Theme state (dark or light mode)
   const [darkMode, setDarkMode] = useState(() => {
-    try {
-      const saved = localStorage.getItem('thread-theme')
-      if (saved === 'dark' || saved === 'light') return saved === 'dark'
-    } catch {
-      /* Use the system preference when browser storage is unavailable. */
-    }
+    const saved = loadFromStorage<string | null>('thread-theme', null)
+    if (saved === 'dark' || saved === 'light') return saved === 'dark'
     return window.matchMedia('(prefers-color-scheme: dark)').matches
   })
 
-  const [messages, setMessages] = useState<Message[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('thread-messages') || 'null') || STARTING_MESSAGES
-    } catch {
-      return STARTING_MESSAGES
-    }
-  })
-
+  // 2. Main chat state
+  const [messages, setMessages] = useState<Message[]>(() =>
+    loadFromStorage<Message[]>('thread-messages', STARTING_MESSAGES),
+  )
   const [chats, setChats] = useState(INITIAL_CHATS)
   const [activeChat, setActiveChat] = useState(INITIAL_CHATS[0])
   const [model, setModel] = useState<ModelProvider>('ChatGPT')
   const [modelOpen, setModelOpen] = useState(false)
   const [input, setInput] = useState('')
+
+  // 3. Search & navigation state
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [sidebar, setSidebar] = useState(false)
+
+  // 4. Inline dropdown ("Ask") & side-panel ("Branch") state
   const [branchTarget, setBranchTarget] = useState<{ id: number; quote: string } | null>(null)
   const [branchInput, setBranchInput] = useState('')
   const [selection, setSelection] = useState<SelectionPopup | null>(null)
   const [sideThread, setSideThread] = useState<SideThread | null>(null)
   const [savedThreads, setSavedThreads] = useState<SideThread[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('thread-saved-branches') || '[]')
-      return Array.isArray(stored)
-        ? stored.filter(
-            (t: SideThread) =>
-              t &&
-              typeof t.id === 'number' &&
-              typeof t.chat === 'string' &&
-              typeof t.quote === 'string' &&
-              Array.isArray(t.messages),
-          )
-        : []
-    } catch {
-      return []
-    }
+    const stored = loadFromStorage<SideThread[]>('thread-saved-branches', [])
+    return Array.isArray(stored)
+      ? stored.filter(
+          t =>
+            t &&
+            typeof t.id === 'number' &&
+            typeof t.chat === 'string' &&
+            typeof t.quote === 'string' &&
+            Array.isArray(t.messages),
+        )
+      : []
   })
-  const [branchStorageError] = useState(() => {
-    try {
-      localStorage.setItem('__panda_storage_test', '1')
-      localStorage.removeItem('__panda_storage_test')
-      return false
-    } catch {
-      return true
-    }
-  })
+  const [branchStorageError] = useState(isStorageBlocked)
   const [sideInput, setSideInput] = useState('')
+
+  // 5. Account modal, copy feedback, and banner notice state
   const [account, setAccount] = useState(false)
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
 
+  // Refs let us focus inputs or scroll elements directly when needed
   const sideCompose = useRef<HTMLTextAreaElement>(null)
   const sideEnd = useRef<HTMLDivElement>(null)
   const branchTrigger = useRef<HTMLElement | null>(null)
@@ -85,30 +75,19 @@ export default function App() {
   const accountButton = useRef<HTMLButtonElement>(null)
   const compose = useRef<HTMLTextAreaElement>(null)
 
+  // Save theme, messages, and saved branches whenever they change
   useEffect(() => {
     document.title = 'Panda'
     document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light'
-    try {
-      localStorage.setItem('thread-theme', darkMode ? 'dark' : 'light')
-    } catch {
-      /* Ignore storage write failures in private browsing. */
-    }
+    saveToStorage('thread-theme', darkMode ? 'dark' : 'light')
   }, [darkMode])
 
   useEffect(() => {
-    try {
-      localStorage.setItem('thread-messages', JSON.stringify(messages))
-    } catch {
-      /* Ignore storage write failures in private browsing. */
-    }
+    saveToStorage('thread-messages', messages)
   }, [messages])
 
   useEffect(() => {
-    try {
-      localStorage.setItem('thread-saved-branches', JSON.stringify(savedThreads))
-    } catch {
-      /* Ignore storage write failures in private browsing. */
-    }
+    saveToStorage('thread-saved-branches', savedThreads)
   }, [savedThreads])
 
   useEffect(() => {
@@ -271,14 +250,17 @@ export default function App() {
       id,
       quote,
       paragraph,
-      x: Math.max(12, Math.min(rect.left + rect.width / 2 - 42, window.innerWidth - 100)),
+      x: Math.max(12, Math.min(rect.left + rect.width / 2 - 80, window.innerWidth - 200)),
       y: rect.bottom + 56 < window.innerHeight ? rect.bottom + 6 : Math.max(12, rect.top - 50),
     })
     setBranchTarget(null)
     setBranchInput('')
   }
 
-  function openSideThread(message: Message) {
+  function openSideThread(
+    message: Message,
+    options?: { quote?: string; paragraph?: number },
+  ) {
     branchTrigger.current = document.activeElement as HTMLElement
     setSelection(null)
     setBranchTarget(null)
@@ -287,7 +269,8 @@ export default function App() {
       id: Date.now(),
       chat: activeChat,
       sourceId: message.id,
-      quote: message.text,
+      paragraph: options?.paragraph,
+      quote: options?.quote ?? message.text,
       messages: [],
     })
     setSideInput('')
@@ -365,43 +348,7 @@ export default function App() {
     <div
       style={{ colorScheme: darkMode ? 'dark' : 'light' }}
       className={`flex h-dvh min-h-[600px] overflow-hidden font-sans ${
-        darkMode
-          ? `bg-[#18181b] text-[#f0f0f3] selection:bg-[#354473]
-        [&_[class*='bg-[#']]:bg-[#27272c]
-        [&>aside[class][class]]:bg-[#111113]
-        [&>aside[aria-label][class][class]]:bg-[#202023]
-        [&_footer[class][class]]:bg-[#18181b]
-        [&_.bg-white]:bg-[#242427] [&_[class*='hover:bg-white']:hover]:bg-[#303036]
-        [&_[class*='text-[#']]:text-[#b8b8c2] [&_.text-slate-600]:text-[#b8b8c2]
-        [&_[class*='border-[#']]:border-[#39393f]
-        [&_h1]:text-[#fafafa] [&_h2]:text-[#fafafa] [&_h3]:text-[#fafafa] [&_strong]:text-[#f4f4f5]
-        [&_textarea]:bg-transparent [&_textarea]:text-[#f0f0f3]
-        [&_input]:text-[#f0f0f3] [&_input]:placeholder:text-[#a1a1af]
-        [&_textarea]:placeholder:text-[#a1a1af]
-        [&_button:hover]:bg-[#34343b]
-        [&_button.text-white]:bg-[#a6b7ff] [&_button.text-white]:text-[#171b32]
-        [&_button.text-white:hover]:bg-[#c0ccff]
-        [&_button.text-white:disabled]:bg-[#3c3c45] [&_button.text-white:disabled]:text-[#bcbcc8]
-        [&_button[aria-pressed=true]]:bg-[#30364f]
-        [&_button[aria-current=page]]:bg-[#30303a] [&_button[aria-current=page]]:text-[#fafafa]
-        [&_button[aria-current=page]_svg]:text-[#afbdff]
-        [&_mark]:bg-[#bdcbff] [&_mark]:text-[#1c2340]
-        [&_:focus-visible]:ring-[#a6b7ff]
-        [&_a>span[class][class]]:bg-[#a6b7ff] [&_a>span[class][class]]:text-[#171b32]`
-          : `bg-[#fafafa] text-[#27272a] selection:bg-[#dce3ff]
-        [&_[class*='bg-[#']]:bg-[#f0f0f3] [&_aside[class][class]]:bg-[#f4f4f5]
-        [&_footer[class][class]]:bg-[#fafafa]
-        [&_[class*='text-[#']]:text-[#5c5c68] [&_[class*='border-[#']]:border-[#dedee5]
-        [&_h1]:text-[#202024] [&_h2]:text-[#202024] [&_h3]:text-[#202024] [&_strong]:text-[#202024]
-        [&_button:hover]:bg-[#e5e5eb]
-        [&_button.text-white]:bg-[#3348ac] [&_button.text-white]:text-white
-        [&_button.text-white:hover]:bg-[#293b90]
-        [&_button.text-white:disabled]:bg-[#e0e0e7] [&_button.text-white:disabled]:text-[#60606d]
-        [&_button[aria-current=page]]:bg-[#e3e6f5] [&_button[aria-current=page]]:text-[#293b90]
-        [&_button[aria-pressed=true]]:bg-[#e3e6f5]
-        [&_mark]:bg-[#dce3ff] [&_mark]:text-[#202b5c]
-        [&_:focus-visible]:ring-[#5266c7]
-        [&_a>span[class][class]]:bg-[#3348ac] [&_a>span[class][class]]:text-white`
+        darkMode ? DARK_THEME_CLASSES : LIGHT_THEME_CLASSES
       }`}
     >
       <Sidebar
@@ -677,7 +624,7 @@ export default function App() {
         <div
           ref={askPopup}
           style={{ left: selection.x, top: selection.y }}
-          className="fixed z-40 rounded-xl border border-[#cad9be] bg-[#fbfdf8] p-1 shadow-[0_4px_20px_#263d2926]"
+          className="fixed z-40 flex items-center gap-1 rounded-xl border border-[#cad9be] bg-[#fbfdf8] p-1 shadow-[0_4px_20px_#263d2926]"
           onKeyDown={e => {
             if (e.key === 'Escape') setSelection(null)
           }}
@@ -690,6 +637,23 @@ export default function App() {
           >
             <Icon name="spark" />
             Ask
+          </button>
+          <button
+            type="button"
+            onPointerDown={e => e.preventDefault()}
+            onClick={() => {
+              const sourceMessage = messages.find(m => m.id === selection.id)
+              if (sourceMessage) {
+                openSideThread(sourceMessage, {
+                  quote: selection.quote,
+                  paragraph: selection.paragraph,
+                })
+              }
+            }}
+            className={`${BUTTON_CLASS} flex items-center gap-2 px-3 text-sm font-medium text-[#31543c] hover:bg-[#edf3e6]`}
+          >
+            <Icon name="branch" />
+            Branch
           </button>
         </div>
       )}

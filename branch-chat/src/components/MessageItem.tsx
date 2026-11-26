@@ -24,8 +24,34 @@ interface MessageItemProps {
   onAddBranch: () => void
   onCancelBranch: () => void
   onCopyMessage: (message: Message) => void
-  onOpenSideThread: (message: Message) => void
+  onOpenSideThread: (message: Message, options?: { quote?: string; paragraph?: number }) => void
   onReopenSideThread: (thread: SideThread) => void
+}
+
+interface SavedSideThreadButtonProps {
+  thread: SideThread
+  onReopen: (thread: SideThread) => void
+}
+
+function SavedSideThreadButton({ thread, onReopen }: SavedSideThreadButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onReopen(thread)}
+      className={`${BUTTON_CLASS} my-3 flex w-full items-center gap-3 border border-[#d4dfca] bg-[#f0f5e9] px-4 py-3 text-left hover:bg-[#e5eedb]`}
+    >
+      <Icon name="branch" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">
+          {thread.messages[0]?.text || 'Side thread'}
+        </span>
+        <span className="text-xs text-[#5d6c54]">
+          {thread.messages.filter(m => m.role === 'user').length} prompts · Reopen branch
+        </span>
+      </span>
+      <Icon name="chevron" />
+    </button>
+  )
 }
 
 export function MessageItem({
@@ -69,27 +95,41 @@ export function MessageItem({
 
           <div className="text-[15px] leading-[1.9] text-[#465044]">
             {message.text.split('\n\n').map((paragraph, index) => (
-              <div key={index}>
-                <p
-                  tabIndex={0}
-                  onPointerUp={e => onCaptureSelection(message.id, index, e.currentTarget)}
-                  onKeyUp={e => {
-                    if (e.shiftKey) onCaptureSelection(message.id, index, e.currentTarget)
-                  }}
-                  className="mb-4 whitespace-pre-line rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                >
-                  {/^\d\./.test(paragraph) ? (
-                    <>
-                      <strong className="font-semibold text-[#2c3f2d]">
-                        {highlightText(paragraph.split('\n')[0], search)}
-                      </strong>
-                      {'\n'}
-                      {highlightText(paragraph.split('\n').slice(1).join('\n'), search)}
-                    </>
-                  ) : (
-                    highlightText(paragraph, search)
-                  )}
-                </p>
+              <div key={index} className="group relative">
+                <div className="flex items-start gap-2">
+                  <p
+                    tabIndex={0}
+                    onPointerUp={e => onCaptureSelection(message.id, index, e.currentTarget)}
+                    onKeyUp={e => {
+                      if (e.shiftKey) onCaptureSelection(message.id, index, e.currentTarget)
+                    }}
+                    className="mb-4 min-w-0 flex-1 whitespace-pre-line rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                  >
+                    {/^\d+\./.test(paragraph) ? (
+                      <>
+                        <strong className="font-semibold text-[#2c3f2d]">
+                          {highlightText(paragraph.split('\n')[0], search)}
+                        </strong>
+                        {'\n'}
+                        {highlightText(paragraph.split('\n').slice(1).join('\n'), search)}
+                      </>
+                    ) : (
+                      highlightText(paragraph, search)
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    aria-label={`Branch after paragraph ${index + 1}`}
+                    title="Branch from this point"
+                    onClick={() =>
+                      onOpenSideThread(message, { quote: paragraph, paragraph: index })
+                    }
+                    className={`${BUTTON_CLASS} flex shrink-0 items-center gap-1.5 px-2 text-xs text-[#6a7962] opacity-0 transition-opacity hover:bg-[#edf1e7] group-hover:opacity-100 focus-visible:opacity-100`}
+                  >
+                    <Icon name="branch" className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Branch</span>
+                  </button>
+                </div>
 
                 {selection?.id === message.id &&
                   selection.paragraph === index &&
@@ -109,6 +149,16 @@ export function MessageItem({
                   .map(b => (
                     <InlineBranchCard key={b.id} branch={b} onToggle={onToggleBranch} />
                   ))}
+
+                {sideThreadsForMessage
+                  .filter(thread => thread.paragraph === index)
+                  .map(thread => (
+                    <SavedSideThreadButton
+                      key={thread.id}
+                      thread={thread}
+                      onReopen={onReopenSideThread}
+                    />
+                  ))}
               </div>
             ))}
           </div>
@@ -119,25 +169,15 @@ export function MessageItem({
               <InlineBranchCard key={b.id} branch={b} onToggle={onToggleBranch} />
             ))}
 
-          {sideThreadsForMessage.map(thread => (
-            <button
-              key={thread.id}
-              type="button"
-              onClick={() => onReopenSideThread(thread)}
-              className={`${BUTTON_CLASS} my-3 flex w-full items-center gap-3 border border-[#d4dfca] bg-[#f0f5e9] px-4 py-3 text-left hover:bg-[#e5eedb]`}
-            >
-              <Icon name="branch" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">
-                  {thread.messages[0]?.text || 'Side thread'}
-                </span>
-                <span className="text-xs text-[#5d6c54]">
-                  {thread.messages.filter(m => m.role === 'user').length} prompts · Reopen branch
-                </span>
-              </span>
-              <Icon name="chevron" />
-            </button>
-          ))}
+          {sideThreadsForMessage
+            .filter(thread => thread.paragraph === undefined)
+            .map(thread => (
+              <SavedSideThreadButton
+                key={thread.id}
+                thread={thread}
+                onReopen={onReopenSideThread}
+              />
+            ))}
 
           {branchTarget?.id === message.id && selection?.id !== message.id && (
             <InlineBranchPrompt
