@@ -6,6 +6,7 @@ import {
   type SideThread,
 } from '../types/chat'
 import { highlightText } from '../utils/highlight'
+import { formatRelativeTime } from '../utils/time'
 import { Icon } from './Icon'
 import { InlineBranchCard, InlineBranchPrompt } from './InlineBranchCard'
 
@@ -13,6 +14,7 @@ interface MessageItemProps {
   message: Message
   model: ModelProvider
   search: string
+  now: number
   copiedId: number | null
   selection: SelectionPopup | null
   branchTarget: { id: number; quote: string } | null
@@ -35,22 +37,24 @@ interface SavedSideThreadButtonProps {
 
 function SavedSideThreadButton({ thread, onReopen }: SavedSideThreadButtonProps) {
   return (
-    <button
-      type="button"
-      onClick={() => onReopen(thread)}
-      className={`${BUTTON_CLASS} my-3 flex w-full items-center gap-3 border border-[#d4dfca] bg-[#f0f5e9] px-4 py-3 text-left hover:bg-[#e5eedb]`}
-    >
-      <Icon name="branch" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium">
-          {thread.messages[0]?.text || 'Side thread'}
+    <div className="my-3 border-l-2 border-zinc-300 pl-3 dark:border-zinc-700">
+      <button
+        type="button"
+        onClick={() => onReopen(thread)}
+        className={`${BUTTON_CLASS} flex w-full items-center gap-2.5 px-2 py-1.5 text-left`}
+      >
+        <Icon name="branch" className="h-3.5 w-3.5 opacity-70" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">
+            {thread.messages[0]?.text || 'Side thread'}
+          </span>
+          <span className="text-xs opacity-60">
+            {thread.messages.filter(m => m.role === 'user').length} prompts · Reopen branch
+          </span>
         </span>
-        <span className="text-xs text-[#5d6c54]">
-          {thread.messages.filter(m => m.role === 'user').length} prompts · Reopen branch
-        </span>
-      </span>
-      <Icon name="chevron" />
-    </button>
+        <Icon name="chevron" className="opacity-60" />
+      </button>
+    </div>
   )
 }
 
@@ -58,6 +62,7 @@ export function MessageItem({
   message,
   model,
   search,
+  now,
   copiedId,
   selection,
   branchTarget,
@@ -72,28 +77,26 @@ export function MessageItem({
   onOpenSideThread,
   onReopenSideThread,
 }: MessageItemProps) {
+  const timeLabel = formatRelativeTime(message.createdAt, now)
+
   if (message.role === 'user') {
     return (
-      <article className="mb-8 ml-auto max-w-[600px]">
-        <div className="rounded-2xl rounded-tr-sm bg-[#eef1e8] px-5 py-4 text-[15px] leading-7">
+      <article className="mb-8 ml-auto w-fit max-w-[85%] sm:max-w-[600px]">
+        <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-[#eef1e8] px-4 py-2.5 text-[15px] leading-6">
           {highlightText(message.text, search)}
         </div>
+        {timeLabel && <p className="mt-1.5 text-right text-[11px] text-[#7a8672]">{timeLabel}</p>}
       </article>
     )
   }
 
   return (
     <article className="mb-8">
-      <div className="flex gap-3.5">
-        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#d9e4d0] bg-[#eff5e7] text-[#557044]">
-          <Icon name="spark" className="h-[18px] w-[18px]" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
-            Panda<span className="font-normal text-[#738068]">with {model}</span>
-          </div>
+      <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
+        Panda<span className="font-normal text-[#738068]">with {model}</span>
+      </div>
 
-          <div className="text-[15px] leading-[1.9] text-[#465044]">
+          <div className="text-[15px] leading-[1.6] text-zinc-800 dark:text-zinc-100">
             {message.text.split('\n\n').map((paragraph, index) => (
               <div key={index} className="group relative">
                 <div className="flex items-start gap-2">
@@ -107,7 +110,7 @@ export function MessageItem({
                   >
                     {/^\d+\./.test(paragraph) ? (
                       <>
-                        <strong className="font-semibold text-[#2c3f2d]">
+                        <strong className="font-semibold text-zinc-950 dark:text-white">
                           {highlightText(paragraph.split('\n')[0], search)}
                         </strong>
                         {'\n'}
@@ -124,7 +127,7 @@ export function MessageItem({
                     onClick={() =>
                       onOpenSideThread(message, { quote: paragraph, paragraph: index })
                     }
-                    className={`${BUTTON_CLASS} flex shrink-0 items-center gap-1.5 px-2 text-xs text-[#6a7962] opacity-0 transition-opacity hover:bg-[#edf1e7] group-hover:opacity-100 focus-visible:opacity-100`}
+                    className={`${BUTTON_CLASS} flex shrink-0 items-center gap-1.5 px-2 text-xs text-zinc-500 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-400`}
                   >
                     <Icon name="branch" className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Branch</span>
@@ -190,26 +193,25 @@ export function MessageItem({
             />
           )}
 
-          <div className="flex items-center gap-1 text-[#72806b]">
+          <div className="flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
             <button
               type="button"
               aria-label="Copy reply"
               onClick={() => onCopyMessage(message)}
-              className={`${BUTTON_CLASS} px-2 hover:bg-[#edf1e7]`}
+              className={`${BUTTON_CLASS} px-2`}
             >
               <Icon name={copiedId === message.id ? 'check' : 'copy'} />
             </button>
             <button
               type="button"
               onClick={() => onOpenSideThread(message)}
-              className={`${BUTTON_CLASS} flex items-center gap-2 px-2 text-xs hover:bg-[#edf1e7]`}
+              className={`${BUTTON_CLASS} flex items-center gap-2 px-2 text-xs`}
             >
               <Icon name="branch" />
               Branch from here
             </button>
+            {timeLabel && <span className="ml-auto text-[11px] opacity-70">{timeLabel}</span>}
           </div>
-        </div>
-      </div>
     </article>
   )
 }

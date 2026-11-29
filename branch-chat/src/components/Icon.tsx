@@ -13,6 +13,12 @@ export type IconName =
   | 'check'
   | 'moon'
   | 'sun'
+  | 'expand'
+  | 'collapse'
+  | 'more'
+  | 'pin'
+  | 'pencil'
+  | 'trash'
 
 const ICON_PATHS: Record<IconName, string> = {
   plus: 'M12 5v14M5 12h14',
@@ -29,6 +35,12 @@ const ICON_PATHS: Record<IconName, string> = {
   check: 'm5 12 4 4L19 6',
   moon: 'M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z',
   sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+  expand: 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+  collapse: 'M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7',
+  more: 'M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0m6 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0m6 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+  pin: 'M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+  pencil: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
+  trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6',
 }
 
 export function Icon({ name, className = '' }: { name: IconName; className?: string }) {

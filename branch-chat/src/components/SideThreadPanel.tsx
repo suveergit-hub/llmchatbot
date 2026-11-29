@@ -1,17 +1,20 @@
 import type { ReactNode, RefObject } from 'react'
 import { BUTTON_CLASS, type ModelProvider, type SideThread } from '../types/chat'
+import { formatRelativeTime } from '../utils/time'
 import { Icon } from './Icon'
 
 interface SideThreadPanelProps {
   sideThread: SideThread
   model: ModelProvider
   sideInput: string
+  now: number
   branchStorageError: boolean
   composeRef: RefObject<HTMLTextAreaElement | null>
   endRef: RefObject<HTMLDivElement | null>
   themeToggle: ReactNode
   onInputChange: (value: string) => void
   onSend: () => void
+  onToggleContext: () => void
   onClose: () => void
 }
 
@@ -19,31 +22,34 @@ export function SideThreadPanel({
   sideThread,
   model,
   sideInput,
+  now,
   branchStorageError,
   composeRef,
   endRef,
   themeToggle,
   onInputChange,
   onSend,
+  onToggleContext,
   onClose,
 }: SideThreadPanelProps) {
+  const includeMainContext = sideThread.includeMainContext ?? true
   return (
     <aside
       aria-label="Branch conversation"
-      className="flex min-w-0 flex-1 flex-col border-l border-[#d9e2d1] bg-[#f5f7f0] md:w-[42%] md:max-w-[480px] md:flex-none"
+      className="flex min-w-0 flex-1 flex-col border-l border-indigo-700/20 bg-indigo-50/40 dark:border-[rgba(166,183,255,0.28)] dark:bg-[rgba(255,255,255,0.03)] md:w-[42%] md:max-w-[480px] md:flex-none"
       onKeyDown={e => {
         if (e.key === 'Escape') onClose()
       }}
     >
-      <header className="flex min-h-[83px] items-center gap-3 border-b border-[#dfe6d7] px-5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#e2ebd8] text-[#416137]">
+      <header className="flex min-h-[83px] items-center gap-3 border-b border-indigo-700/10 px-5 dark:border-[rgba(166,183,255,0.14)]">
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-700 dark:bg-[rgba(166,183,255,0.12)] dark:text-[rgb(166,183,255)]">
           <Icon name="branch" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">
             {sideThread.messages[0]?.text || 'Side thread'}
           </h2>
-          <p className="mt-1 text-xs text-[#5f7054]">
+          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
             {sideThread.messages.length
               ? branchStorageError
                 ? 'Session only · Storage unavailable'
@@ -57,23 +63,57 @@ export function SideThreadPanel({
           aria-label="Close side thread"
           title="Close side thread"
           onClick={onClose}
-          className={`${BUTTON_CLASS} px-3 hover:bg-[#e5eddd]`}
+          className={`${BUTTON_CLASS} px-3`}
         >
           <Icon name="close" />
         </button>
       </header>
 
-      <div className="border-b border-[#dfe6d7] px-5 py-4">
-        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-[#5d7052]">
-          <Icon name="branch" />
-          BRANCHED FROM MAIN CHAT
+      <div className="border-b border-indigo-700/10 px-5 py-3.5 dark:border-[rgba(166,183,255,0.14)]">
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-indigo-700/80 dark:text-[rgba(166,183,255,0.8)]">
+            <Icon name="branch" className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {sideThread.paragraph !== undefined
+                ? `BRANCHED FROM "${sideThread.quote.split(/\s+/).slice(0, 4).join(' ')}..."`
+                : 'BRANCHED FROM MAIN CHAT'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeMainContext}
+            onClick={onToggleContext}
+            title={
+              includeMainContext
+                ? 'AI sees main chat history up to this point (click for quote only)'
+                : 'AI sees only the quoted passage (click to include main chat)'
+            }
+            className={`flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 ${
+              includeMainContext
+                ? 'border-indigo-700/25 bg-indigo-600/10 text-indigo-700 dark:border-[rgba(166,183,255,0.3)] dark:bg-[rgba(166,183,255,0.14)] dark:text-[rgb(166,183,255)]'
+                : 'border-black/10 text-zinc-500 dark:border-white/10 dark:text-zinc-400'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                includeMainContext
+                  ? 'bg-indigo-600 dark:bg-[rgb(166,183,255)]'
+                  : 'bg-zinc-400 dark:bg-zinc-600'
+              }`}
+            />
+            {includeMainContext ? 'Main context: On' : 'Quote only'}
+          </button>
         </div>
         <details>
-          <summary className="min-h-11 cursor-pointer rounded-lg border border-[#dce5d2] bg-[#edf2e6] p-3 text-sm leading-6 focus-visible:ring-2 focus-visible:ring-emerald-700">
+          <summary className="min-h-11 cursor-pointer rounded-lg border border-black/10 bg-black/[0.03] p-3 text-sm leading-[1.6] text-zinc-600 focus-visible:ring-2 focus-visible:ring-emerald-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-zinc-300">
             <span className="line-clamp-2">{sideThread.quote.split('\n')[0]}</span>
-            <span className="mt-1 block text-xs text-[#5f7054]">View original context</span>
+            <span className="mt-1 block text-xs text-zinc-500 dark:text-zinc-400">
+              View original context
+            </span>
           </summary>
-          <p className="max-h-48 overflow-y-auto whitespace-pre-line p-3 text-sm leading-7">
+          <p className="max-h-48 overflow-y-auto whitespace-pre-line p-3 text-sm leading-[1.6] text-zinc-600 dark:text-zinc-300">
             {sideThread.quote}
           </p>
         </details>
@@ -82,31 +122,45 @@ export function SideThreadPanel({
       <div aria-live="polite" className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-6">
         {sideThread.messages.length === 0 && (
           <div className="py-12 text-center">
-            <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-[#d6e2ca] bg-[#e9f0e0]">
+            <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-700/15 bg-indigo-600/10 text-indigo-700 dark:border-[rgba(166,183,255,0.2)] dark:bg-[rgba(166,183,255,0.1)] dark:text-[rgb(166,183,255)]">
               <Icon name="branch" className="h-6 w-6" />
             </span>
             <h3 className="mt-4 text-xl font-medium tracking-tight">Follow a new thought.</h3>
-            <p className="mx-auto mt-3 max-w-64 text-sm leading-6 text-[#607054]">
+            <p className="mx-auto mt-3 max-w-64 text-sm leading-[1.6] text-zinc-500 dark:text-zinc-400">
               Start fresh from this point. Your main conversation stays just as you left it.
             </p>
           </div>
         )}
-        {sideThread.messages.map(message => (
-          <div
-            key={message.id}
-            className={`rounded-xl p-4 ${
-              message.role === 'user'
-                ? 'ml-5 bg-[#e5ecdc]'
-                : 'border border-[#e0e7d7] bg-[#fbfcf8]'
-            }`}
-          >
-            <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-[#4e6543]">
-              {message.role === 'assistant' && <Icon name="spark" />}
-              {message.role === 'user' ? 'You' : `Panda · ${model}`}
+        {sideThread.messages.map(message => {
+          const timeLabel = formatRelativeTime(message.createdAt, now)
+          return (
+            <div
+              key={message.id}
+              className={`rounded-xl p-4 ${
+                message.role === 'user'
+                  ? 'ml-5 bg-black/[0.04] dark:bg-white/[0.05]'
+                  : 'border border-black/[0.06] bg-white/70 dark:border-[rgba(166,183,255,0.15)] dark:bg-white/[0.02]'
+              }`}
+            >
+              <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                <span className="flex items-center gap-2">
+                  {message.role === 'assistant' && (
+                    <Icon name="spark" className="text-indigo-700 dark:text-[rgb(166,183,255)]" />
+                  )}
+                  {message.role === 'user' ? 'You' : `Panda · ${model}`}
+                </span>
+                {timeLabel && (
+                  <span className="font-normal text-[11px] text-zinc-400 dark:text-zinc-500">
+                    {timeLabel}
+                  </span>
+                )}
+              </div>
+              <p className="whitespace-pre-line break-words text-sm leading-[1.6] text-zinc-600 dark:text-zinc-300">
+                {message.text}
+              </p>
             </div>
-            <p className="whitespace-pre-line break-words text-sm leading-7">{message.text}</p>
-          </div>
-        ))}
+          )
+        })}
         <div ref={endRef} />
       </div>
 
@@ -115,9 +169,9 @@ export function SideThreadPanel({
           e.preventDefault()
           onSend()
         }}
-        className="border-t border-[#dfe6d7] p-4"
+        className="border-t border-indigo-700/10 p-3 dark:border-[rgba(166,183,255,0.14)]"
       >
-        <div className="rounded-xl border border-[#cfdcc3] bg-white p-3 shadow-sm">
+        <div className="flex items-center gap-2 rounded-[26px] border border-[#cfdcc3] bg-white px-3 py-1.5 shadow-sm">
           <textarea
             ref={composeRef}
             aria-label="Message in side thread"
@@ -130,30 +184,25 @@ export function SideThreadPanel({
                 onSend()
               }
             }}
-            rows={3}
-            className="w-full resize-none text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            rows={1}
+            className="max-h-28 min-w-0 flex-1 resize-none py-1.5 text-sm leading-5 outline-none"
           />
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-[#617056]">{model} · Demo</span>
-            <button
-              type="submit"
-              aria-label="Send branch message"
-              disabled={!sideInput.trim()}
-              className={`${BUTTON_CLASS} flex w-11 items-center justify-center bg-[#34583d] text-white disabled:cursor-not-allowed disabled:bg-[#64755c]`}
-            >
-              <Icon name="arrow" />
-            </button>
-          </div>
+          <span className="shrink-0 text-xs text-[#617056]">{model}</span>
+          <button
+            type="submit"
+            aria-label="Send branch message"
+            disabled={!sideInput.trim()}
+            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#34583d] text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:bg-[#64755c]"
+          >
+            <Icon name="arrow" className="h-4 w-4" />
+          </button>
         </div>
-        <p role="status" className="mt-3 text-center text-xs text-[#617056]">
+        <p role="status" className="mt-2 text-center text-[11px] text-[#617056]">
           {branchStorageError
             ? 'Storage unavailable · Branch stays in this session'
             : sideThread.messages.length
               ? 'Saved locally · Close and reopen anytime'
               : 'Your branch saves when you send a prompt'}
-        </p>
-        <p className="mt-1 text-center text-xs text-[#617056]">
-          Simulated AI responses · No cloud sync
         </p>
       </form>
     </aside>

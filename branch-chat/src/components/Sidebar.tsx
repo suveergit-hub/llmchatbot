@@ -1,42 +1,173 @@
-import type { RefObject } from 'react'
-import { BUTTON_CLASS, type SideThread } from '../types/chat'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { Chat, SideThread } from '../types/chat'
 import { Icon } from './Icon'
 
 interface SidebarProps {
   open: boolean
-  chats: string[]
-  activeChat: string
+  desktopOpen: boolean
+  chats: Chat[]
+  activeChatId: string
   savedThreads: SideThread[]
   activeSideThreadId: number | null
   branchStorageError: boolean
   accountButtonRef: RefObject<HTMLButtonElement | null>
+  themeToggle: ReactNode
   onClose: () => void
+  onHideDesktop: () => void
   onGoHome: () => void
   onNewChat: () => void
   onOpenSearch: () => void
-  onOpenChat: (title: string) => void
+  onEnterFocusMode: () => void
+  onOpenChat: (chatId: string) => void
+  onTogglePinChat: (chatId: string) => void
+  onRenameChat: (chatId: string, newTitle: string) => void
+  onDeleteChat: (chatId: string) => void
   onReopenSideThread: (thread: SideThread) => void
-  onShowHowItWorks: () => void
   onOpenAccount: () => void
 }
 
+const SIDEBAR_ITEM =
+  'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700'
+
+const SIDEBAR_ICON_BTN =
+  'flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700'
+
 export function Sidebar({
   open,
+  desktopOpen,
   chats,
-  activeChat,
+  activeChatId,
   savedThreads,
   activeSideThreadId,
   branchStorageError,
   accountButtonRef,
+  themeToggle,
   onClose,
+  onHideDesktop,
   onGoHome,
   onNewChat,
   onOpenSearch,
+  onEnterFocusMode,
   onOpenChat,
+  onTogglePinChat,
+  onRenameChat,
+  onDeleteChat,
   onReopenSideThread,
-  onShowHowItWorks,
   onOpenAccount,
 }: SidebarProps) {
+  const [menuState, setMenuState] = useState<{ chatId: string; x: number; y: number } | null>(null)
+  const [editingChatId, setEditingChatId] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState('')
+  const [savedBranchesOpen, setSavedBranchesOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  // Close the chat options menu when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!menuState) return
+    const dismiss = (e: PointerEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuState(null)
+    }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuState(null)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [menuState])
+
+  function startRename(chat: Chat) {
+    setMenuState(null)
+    setEditingChatId(chat.id)
+    setEditingTitle(chat.title)
+  }
+
+  function saveRename(chatId: string) {
+    if (editingTitle.trim()) {
+      onRenameChat(chatId, editingTitle.trim())
+    }
+    setEditingChatId(null)
+    setEditingTitle('')
+  }
+
+  function openMenu(chatId: string, buttonEl: HTMLButtonElement) {
+    if (menuState?.chatId === chatId) {
+      setMenuState(null)
+      return
+    }
+    const rect = buttonEl.getBoundingClientRect()
+    const x = Math.min(rect.left, window.innerWidth - 160)
+    const y = rect.bottom + 130 < window.innerHeight ? rect.bottom + 4 : rect.top - 128
+    setMenuState({ chatId, x, y })
+  }
+
+  function renderChatRow(chat: Chat) {
+    const isActive = activeChatId === chat.id
+    const isMenuOpen = menuState?.chatId === chat.id
+
+    if (editingChatId === chat.id) {
+      return (
+        <form
+          key={chat.id}
+          onSubmit={e => {
+            e.preventDefault()
+            saveRename(chat.id)
+          }}
+          className="flex items-center gap-1.5 rounded-lg px-2 py-1"
+        >
+          <input
+            autoFocus
+            aria-label="Rename conversation"
+            value={editingTitle}
+            onChange={e => setEditingTitle(e.target.value)}
+            onBlur={() => saveRename(chat.id)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                setEditingChatId(null)
+                setEditingTitle('')
+              }
+            }}
+            className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
+          />
+        </form>
+      )
+    }
+
+    return (
+      <div key={chat.id} className="group relative flex items-center">
+        <button
+          type="button"
+          aria-current={isActive ? 'page' : undefined}
+          onClick={() => onOpenChat(chat.id)}
+          className={`${SIDEBAR_ITEM} pr-8 ${
+            isActive ? 'font-medium' : 'text-zinc-600 dark:text-zinc-400'
+          }`}
+        >
+          <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+          {chat.pinned && <Icon name="pin" className="h-3 w-3 shrink-0 opacity-60" />}
+        </button>
+
+        <button
+          type="button"
+          aria-label={`Options for ${chat.title}`}
+          aria-expanded={isMenuOpen}
+          onClick={e => openMenu(chat.id, e.currentTarget)}
+          className={`absolute right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-500 transition-opacity focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 dark:text-zinc-400 ${
+            isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <Icon name="more" className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    )
+  }
+
+  const pinnedChats = chats.filter(c => c.pinned)
+  const regularChats = chats.filter(c => !c.pinned)
+  const menuChat = menuState ? chats.find(c => c.id === menuState.chatId) : null
+
   return (
     <>
       {open && (
@@ -50,139 +181,212 @@ export function Sidebar({
       <aside
         className={`${
           open ? 'flex' : 'hidden'
-        } fixed inset-y-0 left-0 z-30 w-[264px] shrink-0 flex-col border-r border-[#e2e7df] bg-[#f0f3ed] px-5 py-7 lg:static lg:flex`}
+        } fixed inset-y-0 left-0 z-30 w-[272px] shrink-0 flex-col border-r border-[#e2e7df] px-4 py-6 ${
+          desktopOpen ? 'lg:static lg:flex' : 'lg:hidden'
+        }`}
       >
-        <a
-          href="#"
-          aria-label="Panda home"
-          className="mb-9 flex items-center gap-2.5 px-2 text-[29px] font-semibold tracking-[-1.5px]"
-          onClick={e => {
-            e.preventDefault()
-            onGoHome()
-          }}
-        >
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#274f3e] text-[#e5f1d9]">
-            <Icon name="branch" className="h-5 w-5" />
-          </span>
-          panda
-          <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[#71946b]" />
-        </a>
+        <div className="mb-7 flex items-center justify-between gap-2">
+          <a
+            href="#"
+            aria-label="Panda home"
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap px-1.5 text-[22px] font-semibold tracking-[-1px]"
+            onClick={e => {
+              e.preventDefault()
+              onGoHome()
+            }}
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#274f3e] text-[#e5f1d9]">
+              <Icon name="branch" className="h-4 w-4" />
+            </span>
+            panda
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#71946b]" />
+          </a>
 
-        <button
-          type="button"
-          onClick={onNewChat}
-          className={`${BUTTON_CLASS} flex items-center gap-3 border border-[#d7dfd2] bg-[#fbfcf8] px-4 text-sm font-medium shadow-sm hover:bg-white`}
-        >
-          <Icon name="plus" />
-          New conversation
-          <span className="ml-auto text-xs text-slate-600">⌘ K</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          className={`${BUTTON_CLASS} mt-3 flex items-center gap-3 px-4 text-sm text-[#56635a] hover:bg-[#e4eade]`}
-        >
-          <Icon name="search" />
-          Search conversations
-        </button>
-
-        <div className="mb-3 mt-9 px-3 text-xs font-medium tracking-wider text-[#63715f]">
-          YOUR CONVERSATIONS
-        </div>
-        <nav className="space-y-1" aria-label="Conversations">
-          {chats.map((chat, i) => (
+          <div className="flex shrink-0 items-center gap-1 text-zinc-600 dark:text-zinc-400">
             <button
-              key={chat}
               type="button"
-              aria-current={activeChat === chat ? 'page' : undefined}
-              onClick={() => onOpenChat(chat)}
-              className={`${BUTTON_CLASS} flex w-full items-center gap-2.5 px-3 text-left text-sm ${
-                activeChat === chat
-                  ? 'bg-[#e0e8da] font-medium text-[#284c36]'
-                  : 'text-[#5e685c] hover:bg-[#e5ebdf]'
-              }`}
+              onClick={onEnterFocusMode}
+              aria-label="Enter focus mode"
+              title="Focus mode (Ctrl+Shift+F)"
+              className={SIDEBAR_ICON_BTN}
             >
-              <Icon name="chat" />
-              <span className="min-w-0 truncate">{chat}</span>
-              {i === 0 && (
-                <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[#5e8053]" />
-              )}
+              <Icon name="expand" />
             </button>
-          ))}
-        </nav>
+            <button
+              type="button"
+              onClick={() => {
+                onClose()
+                onHideDesktop()
+              }}
+              aria-label="Hide sidebar"
+              title="Hide sidebar (Ctrl+B)"
+              className={SIDEBAR_ICON_BTN}
+            >
+              <Icon name="panel" />
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-0.5 text-zinc-700 dark:text-zinc-300">
+          <button type="button" onClick={onNewChat} className={`${SIDEBAR_ITEM} font-medium`}>
+            <Icon name="plus" />
+            <span>New conversation</span>
+            <span className="ml-auto text-xs text-zinc-400 dark:text-zinc-500">⌘K</span>
+          </button>
+
+          <button type="button" onClick={onOpenSearch} className={SIDEBAR_ITEM}>
+            <Icon name="search" />
+            <span>Search conversations</span>
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto pt-6">
+          {pinnedChats.length > 0 && (
+            <div className="mb-5">
+              <div className="mb-2 px-2.5 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
+                PINNED
+              </div>
+              <nav className="space-y-0.5" aria-label="Pinned conversations">
+                {pinnedChats.map(renderChatRow)}
+              </nav>
+            </div>
+          )}
+
+          <div className="mb-2 px-2.5 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
+            YOUR CONVERSATIONS
+          </div>
+          <nav className="space-y-0.5" aria-label="Conversations">
+            {regularChats.map(renderChatRow)}
+          </nav>
+        </div>
 
         {savedThreads.length > 0 && (
-          <section className="mt-6 min-h-0 overflow-y-auto" aria-label="Saved branches">
-            <div className="mb-2 flex items-center justify-between px-3 text-xs font-medium tracking-wider text-[#596a50]">
+          <section
+            className="mt-3 border-t border-black/10 pt-2 dark:border-white/10"
+            aria-label="Saved branches"
+          >
+            <button
+              type="button"
+              aria-expanded={savedBranchesOpen}
+              onClick={() => setSavedBranchesOpen(prev => !prev)}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-[11px] font-medium tracking-wider text-zinc-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 dark:text-zinc-500"
+            >
               <span>SAVED BRANCHES</span>
-              <span>{savedThreads.length}</span>
-            </div>
-            <nav aria-label="Reopen saved branch" className="max-h-48 space-y-1 overflow-y-auto">
-              {savedThreads.map(thread => (
-                <button
-                  key={thread.id}
-                  type="button"
-                  onClick={() => onReopenSideThread(thread)}
-                  aria-pressed={activeSideThreadId === thread.id}
-                  className={`${BUTTON_CLASS} flex w-full items-center gap-2.5 px-3 py-2 text-left ${
-                    activeSideThreadId === thread.id ? 'bg-[#e0e8da]' : 'hover:bg-[#e5ebdf]'
-                  }`}
+              <span className="flex items-center gap-1.5">
+                <span>{savedThreads.length}</span>
+                <Icon
+                  name="chevron"
+                  className={`h-3.5 w-3.5 transition-transform ${savedBranchesOpen ? 'rotate-90' : ''}`}
+                />
+              </span>
+            </button>
+
+            {savedBranchesOpen && (
+              <>
+                <nav
+                  aria-label="Reopen saved branch"
+                  className="mt-1 max-h-40 space-y-0.5 overflow-y-auto"
                 >
-                  <Icon name="branch" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
-                      {thread.messages[0]?.text || 'Side thread'}
-                    </span>
-                    <span className="block truncate text-xs text-[#5b6a53]">
-                      {thread.messages.filter(m => m.role === 'user').length} prompts · {thread.chat}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </nav>
-            <p className="px-3 py-2 text-xs text-[#596a50]" role="status">
-              {branchStorageError ? 'Storage unavailable · session only' : 'Saved on this device'}
-            </p>
+                  {savedThreads.map(thread => {
+                    const promptCount = thread.messages.filter(m => m.role === 'user').length
+                    return (
+                      <button
+                        key={thread.id}
+                        type="button"
+                        onClick={() => onReopenSideThread(thread)}
+                        aria-pressed={activeSideThreadId === thread.id}
+                        className={SIDEBAR_ITEM}
+                      >
+                        <Icon name="branch" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">
+                            {thread.messages[0]?.text || 'Side thread'}
+                          </span>
+                          <span className="block truncate text-xs text-zinc-400 dark:text-zinc-500">
+                            {promptCount} {promptCount === 1 ? 'prompt' : 'prompts'} · {thread.chat}
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </nav>
+                {branchStorageError && (
+                  <p
+                    className="px-2.5 pt-1 text-[11px] text-zinc-400 dark:text-zinc-500"
+                    role="status"
+                  >
+                    Storage unavailable · session only
+                  </p>
+                )}
+              </>
+            )}
           </section>
         )}
 
-        <div className="mt-auto">
-          <div className="mb-5 rounded-xl border border-[#d9e2d2] bg-[#e9eee2] p-4">
-            <div className="mb-2 flex items-center gap-2 text-sm font-medium">
-              <Icon name="branch" />
-              Room for every thought.
-            </div>
-            <p className="text-sm leading-6 text-[#5d6956]">
-              Branch out without losing
-              <br />
-              your train of thought.
-            </p>
-            <button
-              type="button"
-              onClick={onShowHowItWorks}
-              className={`${BUTTON_CLASS} mt-2 flex items-center gap-2 text-sm font-medium text-[#3c5b37]`}
-            >
-              See how it works <span>↗</span>
-            </button>
-          </div>
+        <div className="mt-auto flex items-center gap-1 border-t border-black/10 pt-3 dark:border-white/10">
           <button
             ref={accountButtonRef}
             type="button"
             onClick={onOpenAccount}
-            className={`${BUTTON_CLASS} flex w-full items-center gap-3 border-t border-[#dce2d7] pt-4 text-left`}
+            className={`${SIDEBAR_ITEM} min-w-0 flex-1`}
           >
-            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#d9e0cf] text-sm font-medium">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
               AK
             </span>
-            <span className="flex-1">
-              <span className="block text-sm font-medium">Alex Kim</span>
-              <span className="text-xs text-[#64705f]">Personal workspace</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium">Alex Kim</span>
+              <span className="block truncate text-xs text-zinc-400 dark:text-zinc-500">
+                Personal workspace
+              </span>
             </span>
             <Icon name="settings" />
           </button>
+          <div className="text-zinc-600 dark:text-zinc-400">{themeToggle}</div>
         </div>
       </aside>
+
+      {menuState && menuChat && (
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ left: menuState.x, top: menuState.y }}
+          className="fixed z-50 w-36 rounded-xl border border-[#dbe3d3] bg-white p-1 shadow-lg"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onTogglePinChat(menuChat.id)
+              setMenuState(null)
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors"
+          >
+            <Icon name="pin" className="h-3.5 w-3.5" />
+            {menuChat.pinned ? 'Unpin' : 'Pin'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => startRename(menuChat)}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors"
+          >
+            <Icon name="pencil" className="h-3.5 w-3.5" />
+            Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onDeleteChat(menuChat.id)
+              setMenuState(null)
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-red-600 transition-colors dark:text-red-400"
+          >
+            <Icon name="trash" className="h-3.5 w-3.5" />
+            Delete
+          </button>
+        </div>
+      )}
     </>
   )
 }

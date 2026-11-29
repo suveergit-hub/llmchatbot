@@ -19,15 +19,25 @@ export interface Message {
   id: number
   role: 'user' | 'assistant'
   text: string
+  createdAt?: number
   branches?: Branch[]
+}
+
+export interface Chat {
+  id: string
+  title: string
+  pinned: boolean
+  messages: Message[]
 }
 
 export interface SideThread {
   id: number
+  chatId?: string
   chat: string
   sourceId: number
   paragraph?: number
   quote: string
+  includeMainContext?: boolean
   messages: Message[]
 }
 

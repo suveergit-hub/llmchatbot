@@ -8,24 +8,26 @@ interface InlineBranchCardProps {
 
 export function InlineBranchCard({ branch, onToggle }: InlineBranchCardProps) {
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-[#dbe3d2] bg-[#f5f7ef]">
+    <div className="my-3 border-l-2 border-zinc-300 pl-3 dark:border-zinc-700">
       <button
         type="button"
         aria-expanded={branch.open}
         onClick={() => onToggle(branch.id)}
-        className={`${BUTTON_CLASS} flex w-full items-center gap-3 px-4 py-2 text-left text-sm`}
+        className={`${BUTTON_CLASS} flex w-full items-center gap-2.5 px-2 py-1.5 text-left text-sm`}
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#e4ecd9] text-[#5c7547]">
-          <Icon name="branch" />
-        </span>
+        <Icon name="branch" className="h-3.5 w-3.5 opacity-70" />
         <span className="min-w-0 flex-1 break-words">{branch.question}</span>
-        <span className="hidden text-xs text-[#69765d] sm:block">{branch.model ? `Side thread · ${branch.model}` : 'Side thread'}</span>
-        <Icon name="chevron" className={branch.open ? 'rotate-90' : ''} />
+        <span className="hidden text-xs opacity-60 sm:block">
+          {branch.model ? `Side thread · ${branch.model}` : 'Side thread'}
+        </span>
+        <Icon name="chevron" className={`opacity-60 ${branch.open ? 'rotate-90' : ''}`} />
       </button>
       {branch.open && (
-        <div className="mx-5 mb-4 border-l-2 border-[#c6d6b8] pl-4">
-          <p className="mb-3 text-sm italic text-[#647259]">“{branch.quote}”</p>
-          <p className="whitespace-pre-line text-sm leading-7">{branch.answer}</p>
+        <div className="mt-1 pb-2 pl-2">
+          <p className="mb-2 text-sm italic opacity-70">“{branch.quote}”</p>
+          <p className="whitespace-pre-line text-sm leading-[1.6] text-zinc-600 dark:text-zinc-300">
+            {branch.answer}
+          </p>
         </div>
       )}
     </div>

@@ -4,11 +4,12 @@ import { MessageItem } from './components/MessageItem'
 import { Sidebar } from './components/Sidebar'
 import { SideThreadPanel } from './components/SideThreadPanel'
 import { WorkspaceModal } from './components/WorkspaceModal'
-import { demoAnswerFor, INITIAL_CHATS, STARTING_MESSAGES } from './data/demoData'
+import { createInitialChatList, demoAnswerFor, STARTING_MESSAGES } from './data/demoData'
 import {
   BUTTON_CLASS,
   MODELS,
   type Branch,
+  type Chat,
   type Message,
   type ModelProvider,
   type SelectionPopup,
@@ -26,11 +27,17 @@ export default function App() {
   })
 
   // 2. Main chat state
-  const [messages, setMessages] = useState<Message[]>(() =>
-    loadFromStorage<Message[]>('thread-messages', STARTING_MESSAGES),
+  const [chats, setChats] = useState<Chat[]>(() => {
+    const saved = loadFromStorage<Chat[] | null>('thread-chats', null)
+    if (Array.isArray(saved) && saved.length > 0) return saved
+    const legacyMessages = loadFromStorage<Message[]>('thread-messages', STARTING_MESSAGES)
+    return createInitialChatList(legacyMessages)
+  })
+  const [activeChatId, setActiveChatId] = useState<string>(() =>
+    loadFromStorage<string>('thread-active-chat', 'chat-1'),
   )
-  const [chats, setChats] = useState(INITIAL_CHATS)
-  const [activeChat, setActiveChat] = useState(INITIAL_CHATS[0])
+  const activeChat = chats.find(c => c.id === activeChatId) ?? chats[0]
+  const messages = activeChat.messages
   const [model, setModel] = useState<ModelProvider>('ChatGPT')
   const [modelOpen, setModelOpen] = useState(false)
   const [input, setInput] = useState('')
@@ -39,6 +46,7 @@ export default function App() {
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [sidebar, setSidebar] = useState(false)
+  const [desktopSidebar, setDesktopSidebar] = useState(true)
 
   // 4. Inline dropdown ("Ask") & side-panel ("Branch") state
   const [branchTarget, setBranchTarget] = useState<{ id: number; quote: string } | null>(null)
@@ -61,8 +69,11 @@ export default function App() {
   const [branchStorageError] = useState(isStorageBlocked)
   const [sideInput, setSideInput] = useState('')
 
-  // 5. Account modal, copy feedback, and banner notice state
+  // 5. Account modal, focus mode, live timestamps, copy feedback, and banner notice
   const [account, setAccount] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const [focusComposerOpen, setFocusComposerOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
 
@@ -71,11 +82,12 @@ export default function App() {
   const sideEnd = useRef<HTMLDivElement>(null)
   const branchTrigger = useRef<HTMLElement | null>(null)
   const askPopup = useRef<HTMLDivElement>(null)
+  const modelPickerRef = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const accountButton = useRef<HTMLButtonElement>(null)
   const compose = useRef<HTMLTextAreaElement>(null)
 
-  // Save theme, messages, and saved branches whenever they change
+  // Save theme, chats, active chat ID, and saved branches whenever they change
   useEffect(() => {
     document.title = 'Panda'
     document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light'
@@ -83,8 +95,12 @@ export default function App() {
   }, [darkMode])
 
   useEffect(() => {
-    saveToStorage('thread-messages', messages)
-  }, [messages])
+    saveToStorage('thread-chats', chats)
+  }, [chats])
+
+  useEffect(() => {
+    saveToStorage('thread-active-chat', activeChat.id)
+  }, [activeChat.id])
 
   useEffect(() => {
     saveToStorage('thread-saved-branches', savedThreads)
@@ -145,26 +161,122 @@ export default function App() {
     }
   }, [account])
 
+  // Refresh relative message timestamps ("just now", "3m ago") every 30 seconds
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // Close the model picker when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!modelOpen) return
+    const dismiss = (e: PointerEvent) => {
+      if (!modelPickerRef.current?.contains(e.target as Node)) setModelOpen(false)
+    }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [modelOpen])
+
+  // Sync focus mode when the user exits browser fullscreen (e.g. via Escape)
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setFocusMode(false)
+        setFocusComposerOpen(false)
+      }
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
+  }, [])
+
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         newChat()
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        if (window.innerWidth >= 1024) setDesktopSidebar(prev => !prev)
+        else setSidebar(prev => !prev)
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        if (focusMode) exitFocusMode()
+        else enterFocusMode()
+      }
+      if (e.key === 'Escape' && focusMode && !account && !selection && !branchTarget) {
+        if (focusComposerOpen) setFocusComposerOpen(false)
+        else exitFocusMode()
+      }
     }
     window.addEventListener('keydown', onShortcut)
     return () => window.removeEventListener('keydown', onShortcut)
   })
 
+  function enterFocusMode() {
+    setFocusMode(true)
+    setFocusComposerOpen(false)
+    setSidebar(false)
+    setModelOpen(false)
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {
+        /* Fallback cleanly to in-window focus mode if browser blocks fullscreen. */
+      })
+    }
+  }
+
+  function exitFocusMode() {
+    setFocusMode(false)
+    setFocusComposerOpen(false)
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {})
+    }
+  }
+
+  function updateActiveChatMessages(updater: (prev: Message[]) => Message[]) {
+    setChats(prev =>
+      prev.map(chat =>
+        chat.id === activeChat.id ? { ...chat, messages: updater(chat.messages) } : chat,
+      ),
+    )
+  }
+
   function send() {
     if (!input.trim()) return
     const text = input.trim()
-    setMessages(prev => [
-      ...prev,
-      { id: Date.now(), role: 'user', text },
-      { id: Date.now() + 1, role: 'assistant', text: demoAnswerFor(text) },
-    ])
+    const timestamp = Date.now()
+    const newMessages: Message[] = [
+      { id: timestamp, role: 'user', text, createdAt: timestamp },
+      {
+        id: timestamp + 1,
+        role: 'assistant',
+        text: demoAnswerFor(text),
+        createdAt: timestamp,
+      },
+    ]
+    setChats(prev =>
+      prev.map(chat => {
+        if (chat.id !== activeChat.id) return chat
+        const shouldAutoTitle =
+          chat.messages.length === 0 && chat.title.startsWith('Untitled conversation')
+        const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
+        return {
+          ...chat,
+          title: shouldAutoTitle ? autoTitle : chat.title,
+          messages: [...chat.messages, ...newMessages],
+        }
+      }),
+    )
     setInput('')
+    if (compose.current) compose.current.style.height = 'auto'
     setTimeout(
       () => document.getElementById('conversation-end')?.scrollIntoView({ behavior: 'smooth' }),
       50,
@@ -177,32 +289,92 @@ export default function App() {
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
-    const title = `Untitled conversation ${chats.filter(c => c.startsWith('Untitled')).length + 1}`
-    setChats(prev => [title, ...prev])
-    setActiveChat(title)
-    setMessages([])
+    const title = `Untitled conversation ${chats.filter(c => c.title.startsWith('Untitled')).length + 1}`
+    const created: Chat = {
+      id: `chat-${Date.now()}`,
+      title,
+      pinned: false,
+      messages: [],
+    }
+    setChats(prev => [created, ...prev])
+    setActiveChatId(created.id)
     setSidebar(false)
     compose.current?.focus()
   }
 
-  function openChat(title: string) {
-    if (title === activeChat) return
+  function openChat(chatId: string) {
+    if (chatId === activeChat.id) return
     setSideThread(null)
     setSideInput('')
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
-    setActiveChat(title)
-    setMessages(
-      title === INITIAL_CHATS[0]
-        ? STARTING_MESSAGES
-        : [
-            { id: Date.now(), role: 'user', text: title },
-            { id: Date.now() + 1, role: 'assistant', text: demoAnswerFor(title) },
-          ],
-    )
+    setActiveChatId(chatId)
     setSidebar(false)
     setSearch('')
+  }
+
+  function togglePinChat(chatId: string) {
+    setChats(prev =>
+      prev.map(chat => (chat.id === chatId ? { ...chat, pinned: !chat.pinned } : chat)),
+    )
+  }
+
+  function renameChat(chatId: string, newTitle: string) {
+    const target = chats.find(c => c.id === chatId)
+    setChats(prev => prev.map(chat => (chat.id === chatId ? { ...chat, title: newTitle } : chat)))
+    setSavedThreads(prev =>
+      prev.map(thread =>
+        thread.chatId === chatId || (!thread.chatId && target && thread.chat === target.title)
+          ? { ...thread, chatId, chat: newTitle }
+          : thread,
+      ),
+    )
+    setSideThread(prev =>
+      prev && (prev.chatId === chatId || (!prev.chatId && target && prev.chat === target.title))
+        ? { ...prev, chatId, chat: newTitle }
+        : prev,
+    )
+  }
+
+  function deleteChat(chatId: string) {
+    const target = chats.find(c => c.id === chatId)
+    const remaining = chats.filter(c => c.id !== chatId)
+
+    setSavedThreads(prev =>
+      prev.filter(
+        thread =>
+          !(thread.chatId === chatId || (!thread.chatId && target && thread.chat === target.title)),
+      ),
+    )
+
+    if (
+      sideThread &&
+      (sideThread.chatId === chatId || (!sideThread.chatId && target && sideThread.chat === target.title))
+    ) {
+      setSideThread(null)
+      setSideInput('')
+    }
+
+    if (remaining.length === 0) {
+      const fresh: Chat = {
+        id: `chat-${Date.now()}`,
+        title: 'Untitled conversation 1',
+        pinned: false,
+        messages: [],
+      }
+      setChats([fresh])
+      setActiveChatId(fresh.id)
+      return
+    }
+
+    setChats(remaining)
+    if (activeChat.id === chatId) {
+      setActiveChatId(remaining[0].id)
+      setBranchTarget(null)
+      setSelection(null)
+      setBranchInput('')
+    }
   }
 
   function addBranch() {
@@ -216,7 +388,7 @@ export default function App() {
       paragraph: selection?.id === branchTarget.id ? selection.paragraph : undefined,
       model,
     }
-    setMessages(prev =>
+    updateActiveChatMessages(prev =>
       prev.map(m =>
         m.id === branchTarget.id ? { ...m, branches: [...(m.branches || []), branch] } : m,
       ),
@@ -227,7 +399,7 @@ export default function App() {
   }
 
   function toggleBranch(branchId: number) {
-    setMessages(prev =>
+    updateActiveChatMessages(prev =>
       prev.map(m => ({
         ...m,
         branches: m.branches?.map(b => (b.id === branchId ? { ...b, open: !b.open } : b)),
@@ -268,13 +440,25 @@ export default function App() {
     setBranchInput('')
     setSideThread({
       id: Date.now(),
-      chat: activeChat,
+      chatId: activeChat.id,
+      chat: activeChat.title,
       sourceId: message.id,
       paragraph: options?.paragraph,
       quote: options?.quote ?? message.text,
+      includeMainContext: true,
       messages: [],
     })
     setSideInput('')
+  }
+
+  function toggleSideThreadContext() {
+    if (!sideThread) return
+    const nextValue = !(sideThread.includeMainContext ?? true)
+    const updatedThread: SideThread = { ...sideThread, includeMainContext: nextValue }
+    setSideThread(updatedThread)
+    setSavedThreads(prev =>
+      prev.map(thread => (thread.id === updatedThread.id ? updatedThread : thread)),
+    )
   }
 
   function reopenSideThread(thread: SideThread) {
@@ -295,15 +479,17 @@ export default function App() {
   function sendSideMessage() {
     if (!sideThread || !sideInput.trim()) return
     const text = sideInput.trim()
+    const timestamp = Date.now()
     const updatedThread: SideThread = {
       ...sideThread,
       messages: [
         ...sideThread.messages,
-        { id: Date.now(), role: 'user', text },
+        { id: timestamp, role: 'user', text, createdAt: timestamp },
         {
-          id: Date.now() + 1,
+          id: timestamp + 1,
           role: 'assistant',
           text: demoAnswerFor(`${text}\n\nRegarding: “${sideThread.quote}”`),
+          createdAt: timestamp,
         },
       ],
     }
@@ -328,9 +514,6 @@ export default function App() {
   const matchCount = messages.filter(m =>
     m.text.toLowerCase().includes(search.trim().toLowerCase()),
   ).length
-  const branchCount =
-    messages.reduce((n, m) => n + (m.branches?.length || 0), 0) +
-    savedThreads.filter(t => t.chat === activeChat).length
 
   const themeToggle = (
     <button
@@ -339,7 +522,7 @@ export default function App() {
       aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
       aria-pressed={darkMode}
       title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-      className={`${BUTTON_CLASS} flex h-11 w-11 shrink-0 items-center justify-center text-sm hover:bg-[#e5ebdf]`}
+      className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
     >
       <Icon name={darkMode ? 'sun' : 'moon'} />
     </button>
@@ -349,81 +532,55 @@ export default function App() {
     <div
       style={{ colorScheme: darkMode ? 'dark' : 'light' }}
       className={`flex h-dvh min-h-[600px] overflow-hidden font-sans ${
-        darkMode ? DARK_THEME_CLASSES : LIGHT_THEME_CLASSES
+        darkMode ? `dark ${DARK_THEME_CLASSES}` : LIGHT_THEME_CLASSES
       }`}
     >
-      <Sidebar
-        open={sidebar}
-        chats={chats}
-        activeChat={activeChat}
-        savedThreads={savedThreads}
-        activeSideThreadId={sideThread?.id ?? null}
-        branchStorageError={branchStorageError}
-        accountButtonRef={accountButton}
-        onClose={() => setSidebar(false)}
-        onGoHome={() => openChat(INITIAL_CHATS[0])}
-        onNewChat={newChat}
-        onOpenSearch={() => {
-          setSearchOpen(true)
-          setSidebar(false)
-        }}
-        onOpenChat={openChat}
-        onReopenSideThread={reopenSideThread}
-        onShowHowItWorks={() =>
-          setNotice(
-            'Select text and click Ask for an inline question. Use Branch from here to start a separate conversation in the right panel.',
-          )
-        }
-        onOpenAccount={() => setAccount(true)}
-      />
+      {!focusMode && (
+        <Sidebar
+          open={sidebar}
+          desktopOpen={desktopSidebar}
+          chats={chats}
+          activeChatId={activeChat.id}
+          savedThreads={savedThreads}
+          activeSideThreadId={sideThread?.id ?? null}
+          branchStorageError={branchStorageError}
+          accountButtonRef={accountButton}
+          themeToggle={themeToggle}
+          onClose={() => setSidebar(false)}
+          onHideDesktop={() => setDesktopSidebar(false)}
+          onGoHome={() => openChat(chats[0].id)}
+          onNewChat={newChat}
+          onOpenSearch={() => {
+            setSearchOpen(true)
+            setSidebar(false)
+          }}
+          onEnterFocusMode={enterFocusMode}
+          onOpenChat={openChat}
+          onTogglePinChat={togglePinChat}
+          onRenameChat={renameChat}
+          onDeleteChat={deleteChat}
+          onReopenSideThread={reopenSideThread}
+          onOpenAccount={() => setAccount(true)}
+        />
+      )}
 
       <main className={`relative min-w-0 flex-1 flex-col ${sideThread ? 'hidden md:flex' : 'flex'}`}>
-        <header className="flex min-h-[83px] items-center justify-between gap-4 border-b border-[#e9ece5] px-5 md:px-9">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              aria-label="Open sidebar"
-              onClick={() => setSidebar(true)}
-              className={`${BUTTON_CLASS} px-2 lg:hidden`}
-            >
-              <Icon name="panel" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="truncate text-sm font-medium">{activeChat}</h1>
-              <div className="mt-1 flex items-center gap-1.5 text-xs text-[#697464]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#7b956c]" />
-                Saved on this device
-                <span className="mx-1">·</span>
-                {branchCount} {branchCount === 1 ? 'branch' : 'branches'}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1 md:gap-2">
-            {themeToggle}
-            <span className="hidden rounded-md bg-[#f0f3eb] px-2 py-1 text-xs text-[#617052] md:block">
-              Personal
-            </span>
-            <button
-              type="button"
-              aria-label="Search this conversation"
-              aria-pressed={searchOpen}
-              onClick={() => setSearchOpen(!searchOpen)}
-              className={`${BUTTON_CLASS} px-3 hover:bg-[#eef2e9]`}
-            >
-              <Icon name="search" />
-            </button>
-            <span className="mx-1 h-5 w-px bg-[#dfe4d9]" />
-            <button
-              type="button"
-              aria-label="Open workspace settings"
-              onClick={() => setAccount(true)}
-              className={`${BUTTON_CLASS} px-3 hover:bg-[#eef2e9]`}
-            >
-              <Icon name="settings" />
-            </button>
-          </div>
-        </header>
+        {!focusMode && (
+          <button
+            type="button"
+            aria-label="Expand sidebar"
+            title="Show sidebar (Ctrl+B)"
+            onClick={() => {
+              if (window.innerWidth >= 1024) setDesktopSidebar(true)
+              else setSidebar(true)
+            }}
+            className={`${BUTTON_CLASS} ${
+              desktopSidebar ? 'lg:hidden' : 'lg:flex'
+            } absolute left-4 top-4 z-10 flex items-center justify-center px-2.5`}
+          >
+            <Icon name="panel" />
+          </button>
+        )}
 
         {searchOpen && (
           <div className="flex items-center gap-3 border-b border-[#e2e7dc] bg-[#f4f6ef] px-6 py-2">
@@ -454,13 +611,7 @@ export default function App() {
         )}
 
         <div className="flex-1 overflow-y-auto px-5 md:px-10">
-          <div className="mx-auto max-w-[760px] pb-6 pt-9">
-            <div className="mb-9 flex items-center justify-center gap-3 text-xs text-[#6d7568]">
-              <span className="h-px w-10 bg-[#e1e6da]" />
-              Today
-              <span className="h-px w-10 bg-[#e1e6da]" />
-            </div>
-
+          <div className="mx-auto max-w-[760px] pb-20 pt-8">
             {messages.length === 0 && (
               <div className="py-20 text-center">
                 <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#e6eddf]">
@@ -481,12 +632,16 @@ export default function App() {
                 message={message}
                 model={model}
                 search={search}
+                now={now}
                 copiedId={copiedId}
                 selection={selection}
                 branchTarget={branchTarget}
                 branchInput={branchInput}
                 sideThreadsForMessage={savedThreads.filter(
-                  thread => thread.chat === activeChat && thread.sourceId === message.id,
+                  thread =>
+                    (thread.chatId
+                      ? thread.chatId === activeChat.id
+                      : thread.chat === activeChat.title) && thread.sourceId === message.id,
                 )}
                 onCaptureSelection={captureSelection}
                 onToggleBranch={toggleBranch}
@@ -506,48 +661,53 @@ export default function App() {
           </div>
         </div>
 
-        <footer className="shrink-0 bg-[#fbfcfa] px-5 pb-5 pt-3 md:px-10">
-          <div className="mx-auto max-w-[760px]">
-            <div className="mb-4 flex items-center justify-center gap-2 text-xs text-[#6b765f]">
-              <Icon name="branch" className="h-3.5 w-3.5" />
-              <span>Select text, then click Ask to explore it inline.</span>
-            </div>
+        {(!focusMode || focusComposerOpen) && (
+          <footer className="shrink-0 bg-[#fbfcfa] px-5 pb-4 pt-2 md:px-10">
+            <div className="mx-auto max-w-[760px]">
+              <div className="flex items-center gap-2 rounded-[28px] border border-[#d9dfd1] bg-white px-2.5 py-1.5 shadow-[0_3px_16px_0_#344b3010]">
+                <button
+                  type="button"
+                  onClick={focusMode ? () => setFocusComposerOpen(false) : enterFocusMode}
+                  aria-label={focusMode ? 'Hide chat bar' : 'Enter focus mode'}
+                  title={focusMode ? 'Hide chat bar (Esc)' : 'Focus mode (Ctrl+Shift+F)'}
+                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#5c6854] transition-colors hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                >
+                  <Icon name={focusMode ? 'close' : 'expand'} className="h-4 w-4" />
+                </button>
 
-            <div className="rounded-2xl border border-[#d9dfd1] bg-white p-3 shadow-[0_3px_16px_0_#344b3010]">
-              <textarea
-                ref={compose}
-                aria-label="Message"
-                placeholder="Where does your curiosity take you?"
-                rows={2}
-                value={input}
-                onChange={e => setInput(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    send()
-                  }
-                }}
-                className="w-full resize-none px-2 pt-2 text-sm leading-6 outline-none placeholder:text-[#77806f]"
-              />
-              <div className="flex items-center justify-between">
-                <div className="relative flex items-center gap-2">
+                <textarea
+                  ref={compose}
+                  aria-label="Message"
+                  placeholder="Ask Panda..."
+                  rows={1}
+                  value={input}
+                  onChange={e => {
+                    setInput(e.target.value)
+                    e.target.style.height = 'auto'
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      send()
+                    }
+                  }}
+                  className="max-h-32 min-w-0 flex-1 resize-none py-1.5 text-sm leading-5 outline-none placeholder:text-[#77806f]"
+                />
+
+                <div ref={modelPickerRef} className="relative shrink-0">
                   <button
                     type="button"
                     aria-expanded={modelOpen}
                     onClick={() => setModelOpen(!modelOpen)}
-                    className={`${BUTTON_CLASS} flex items-center gap-2 px-2 text-sm hover:bg-[#f1f4ed]`}
+                    className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
                   >
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#e7eee0]">
-                      <Icon name="spark" className="h-3.5 w-3.5" />
-                    </span>
-                    {model}
+                    <Icon name="spark" className="h-3.5 w-3.5" />
+                    <span>{model}</span>
                     <Icon name="chevron" className="h-3 w-3 rotate-90" />
                   </button>
-                  <span className="border-l border-[#e1e5dc] pl-3 text-xs text-[#707a67]">
-                    Demo mode
-                  </span>
                   {modelOpen && (
-                    <div className="absolute bottom-14 left-0 w-52 rounded-xl border border-[#dbe3d3] bg-white p-2 shadow-lg">
+                    <div className="absolute bottom-12 right-0 z-20 w-52 rounded-xl border border-[#dbe3d3] bg-white p-2 shadow-lg">
                       <p className="px-3 py-2 text-xs text-[#68745c]">
                         Choose your thinking partner
                       </p>
@@ -574,19 +734,39 @@ export default function App() {
                   onClick={send}
                   disabled={!input.trim()}
                   aria-label="Send message"
-                  className={`${BUTTON_CLASS} flex w-11 items-center justify-center bg-[#34583d] text-white hover:bg-[#25432d] disabled:cursor-not-allowed disabled:bg-[#dce6d3] disabled:text-[#526845]`}
+                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#34583d] text-white transition-colors hover:bg-[#25432d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:bg-[#dce6d3] disabled:text-[#526845]"
                 >
-                  <Icon name="arrow" className="h-5 w-5" />
+                  <Icon name="arrow" className="h-4 w-4" />
                 </button>
               </div>
             </div>
+          </footer>
+        )}
 
-            <p className="mt-3 text-center text-xs text-[#78816f]">
-              A clearer space for your thoughts. <span className="mx-1">·</span> Local preview · AI
-              responses are simulated.
-            </p>
+        {focusMode && !focusComposerOpen && (
+          <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[#d4dfd0] bg-white/95 p-1 shadow-lg backdrop-blur-sm">
+            <button
+              type="button"
+              onClick={() => {
+                setFocusComposerOpen(true)
+                setTimeout(() => compose.current?.focus(), 0)
+              }}
+              className="flex h-9 cursor-pointer items-center gap-2 rounded-full px-3.5 text-xs font-medium hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            >
+              <Icon name="chat" className="h-3.5 w-3.5" />
+              Ask Panda
+            </button>
+            <button
+              type="button"
+              onClick={exitFocusMode}
+              aria-label="Exit focus mode"
+              className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[#5c6854] hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            >
+              <Icon name="collapse" className="h-3.5 w-3.5" />
+              Exit focus
+            </button>
           </div>
-        </footer>
+        )}
 
         {notice && (
           <div
@@ -611,12 +791,14 @@ export default function App() {
           sideThread={sideThread}
           model={model}
           sideInput={sideInput}
+          now={now}
           branchStorageError={branchStorageError}
           composeRef={sideCompose}
           endRef={sideEnd}
           themeToggle={themeToggle}
           onInputChange={setSideInput}
           onSend={sendSideMessage}
+          onToggleContext={toggleSideThreadContext}
           onClose={closeSideThread}
         />
       )}
@@ -659,7 +841,14 @@ export default function App() {
         </div>
       )}
 
-      {account && <WorkspaceModal dialogRef={dialog} onClose={() => setAccount(false)} />}
+      {account && (
+        <WorkspaceModal
+          dialogRef={dialog}
+          darkMode={darkMode}
+          onToggleTheme={() => setDarkMode(value => !value)}
+          onClose={() => setAccount(false)}
+        />
+      )}
     </div>
   )
 }

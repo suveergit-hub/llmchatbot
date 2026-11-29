@@ -4,10 +4,17 @@ import { Icon } from './Icon'
 
 interface WorkspaceModalProps {
   dialogRef: RefObject<HTMLDivElement | null>
+  darkMode: boolean
+  onToggleTheme: () => void
   onClose: () => void
 }
 
-export function WorkspaceModal({ dialogRef, onClose }: WorkspaceModalProps) {
+export function WorkspaceModal({
+  dialogRef,
+  darkMode,
+  onToggleTheme,
+  onClose,
+}: WorkspaceModalProps) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#1d3026]/35 p-5"
@@ -42,6 +49,17 @@ export function WorkspaceModal({ dialogRef, onClose }: WorkspaceModalProps) {
             <p className="font-medium">Alex Kim</p>
             <p className="text-sm text-[#65735b]">Demo account · This device only</p>
           </div>
+        </div>
+        <div className="mb-4 flex items-center justify-between border-b border-[#e2e8da] pb-4 text-sm">
+          <span>Appearance</span>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className={`${BUTTON_CLASS} flex items-center gap-2 px-3 text-xs font-medium`}
+          >
+            <Icon name={darkMode ? 'sun' : 'moon'} className="h-3.5 w-3.5" />
+            {darkMode ? 'Dark mode' : 'Light mode'}
+          </button>
         </div>
         <h3 className="mb-3 text-sm font-semibold">AI connections</h3>
         {MODELS.map(m => (

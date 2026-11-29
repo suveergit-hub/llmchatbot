@@ -5,7 +5,6 @@
 export const DARK_THEME_CLASSES = `bg-[#18181b] text-[#f0f0f3] selection:bg-[#354473]
   [&_[class*='bg-[#']]:bg-[#27272c]
   [&>aside[class][class]]:bg-[#111113]
-  [&>aside[aria-label][class][class]]:bg-[#202023]
   [&_footer[class][class]]:bg-[#18181b]
   [&_.bg-white]:bg-[#242427] [&_[class*='hover:bg-white']:hover]:bg-[#303036]
   [&_[class*='text-[#']]:text-[#b8b8c2] [&_.text-slate-600]:text-[#b8b8c2]
