@@ -25,7 +25,7 @@ export function InlineBranchCard({ branch, onToggle }: InlineBranchCardProps) {
       {branch.open && (
         <div className="mt-1 pb-2 pl-2">
           <p className="mb-2 text-sm italic opacity-70">“{branch.quote}”</p>
-          <p className="whitespace-pre-line text-sm leading-[1.6] text-zinc-600 dark:text-zinc-300">
+          <p className="whitespace-pre-line text-sm leading-[1.45] text-zinc-600 dark:text-zinc-300">
             {branch.answer}
           </p>
         </div>

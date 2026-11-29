@@ -7,7 +7,6 @@ export type IconName =
   | 'close'
   | 'chat'
   | 'settings'
-  | 'spark'
   | 'copy'
   | 'panel'
   | 'check'
@@ -29,7 +28,6 @@ const ICON_PATHS: Record<IconName, string> = {
   close: 'm6 6 12 12M6 18 18 6',
   chat: 'M21 11a8 8 0 0 1-8 8H7l-5 3 1-7a8 8 0 1 1 18-4Z',
   settings: 'M4 7h16M4 17h16M9 4v6m6 4v6',
-  spark: 'm12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z',
   copy: 'M9 9h12v12H9zM15 5V2H2v13h3',
   panel: 'M3 4h18v16H3zM9 4v16',
   check: 'm5 12 4 4L19 6',

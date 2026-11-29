@@ -144,9 +144,6 @@ export function SideThreadPanel({
             >
               <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                 <span className="flex items-center gap-2">
-                  {message.role === 'assistant' && (
-                    <Icon name="spark" className="text-indigo-700 dark:text-[rgb(166,183,255)]" />
-                  )}
                   {message.role === 'user' ? 'You' : `Panda · ${model}`}
                 </span>
                 {timeLabel && (
@@ -155,7 +152,11 @@ export function SideThreadPanel({
                   </span>
                 )}
               </div>
-              <p className="whitespace-pre-line break-words text-sm leading-[1.6] text-zinc-600 dark:text-zinc-300">
+              <p
+                className={`whitespace-pre-line break-words text-sm text-zinc-600 dark:text-zinc-300 ${
+                  message.role === 'user' ? 'leading-[1.4]' : 'leading-[1.45]'
+                }`}
+              >
                 {message.text}
               </p>
             </div>

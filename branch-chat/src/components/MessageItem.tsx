@@ -82,7 +82,7 @@ export function MessageItem({
   if (message.role === 'user') {
     return (
       <article className="mb-8 ml-auto w-fit max-w-[85%] sm:max-w-[600px]">
-        <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-[#eef1e8] px-4 py-2.5 text-[15px] leading-6">
+        <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-[#eef1e8] px-4 py-2 text-[15px] leading-[1.4]">
           {highlightText(message.text, search)}
         </div>
         {timeLabel && <p className="mt-1.5 text-right text-[11px] text-[#7a8672]">{timeLabel}</p>}
@@ -96,18 +96,18 @@ export function MessageItem({
         Panda<span className="font-normal text-[#738068]">with {model}</span>
       </div>
 
-          <div className="text-[15px] leading-[1.6] text-zinc-800 dark:text-zinc-100">
-            {message.text.split('\n\n').map((paragraph, index) => (
-              <div key={index} className="group relative">
-                <div className="flex items-start gap-2">
-                  <p
-                    tabIndex={0}
-                    onPointerUp={e => onCaptureSelection(message.id, index, e.currentTarget)}
-                    onKeyUp={e => {
-                      if (e.shiftKey) onCaptureSelection(message.id, index, e.currentTarget)
-                    }}
-                    className="mb-4 min-w-0 flex-1 whitespace-pre-line rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                  >
+      <div className="text-[15px] leading-[1.45] text-zinc-800 dark:text-zinc-100">
+        {message.text.split('\n\n').map((paragraph, index) => (
+          <div key={index} className="group relative">
+            <div className="flex items-start gap-2">
+              <p
+                tabIndex={0}
+                onPointerUp={e => onCaptureSelection(message.id, index, e.currentTarget)}
+                onKeyUp={e => {
+                  if (e.shiftKey) onCaptureSelection(message.id, index, e.currentTarget)
+                }}
+                className="mb-2.5 min-w-0 flex-1 whitespace-pre-line rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              >
                     {/^\d+\./.test(paragraph) ? (
                       <>
                         <strong className="font-semibold text-zinc-950 dark:text-white">

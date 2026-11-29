@@ -702,7 +702,6 @@ export default function App() {
                     onClick={() => setModelOpen(!modelOpen)}
                     className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
                   >
-                    <Icon name="spark" className="h-3.5 w-3.5" />
                     <span>{model}</span>
                     <Icon name="chevron" className="h-3 w-3 rotate-90" />
                   </button>
@@ -818,7 +817,7 @@ export default function App() {
             onClick={() => setBranchTarget({ id: selection.id, quote: selection.quote })}
             className={`${BUTTON_CLASS} flex items-center gap-2 bg-[#e7efdf] px-4 text-sm font-medium text-[#31543c] hover:bg-[#dbe8cf]`}
           >
-            <Icon name="spark" />
+            <Icon name="chat" className="h-3.5 w-3.5" />
             Ask
           </button>
           <button
