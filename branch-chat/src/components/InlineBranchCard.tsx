@@ -19,7 +19,7 @@ export function InlineBranchCard({ branch, onToggle }: InlineBranchCardProps) {
           <Icon name="branch" />
         </span>
         <span className="min-w-0 flex-1 break-words">{branch.question}</span>
-        <span className="hidden text-xs text-[#69765d] sm:block">Side thread</span>
+        <span className="hidden text-xs text-[#69765d] sm:block">{branch.model ? `Side thread · ${branch.model}` : 'Side thread'}</span>
         <Icon name="chevron" className={branch.open ? 'rotate-90' : ''} />
       </button>
       {branch.open && (

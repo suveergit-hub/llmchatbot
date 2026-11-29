@@ -12,6 +12,7 @@ export interface Branch {
   answer: string
   open: boolean
   paragraph?: number
+  model?: ModelProvider
 }
 
 export interface Message {

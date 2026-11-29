@@ -214,6 +214,7 @@ export default function App() {
       answer: demoAnswerFor(`${branchInput}\n\nRegarding: “${branchTarget.quote}”`),
       open: true,
       paragraph: selection?.id === branchTarget.id ? selection.paragraph : undefined,
+      model,
     }
     setMessages(prev =>
       prev.map(m =>
