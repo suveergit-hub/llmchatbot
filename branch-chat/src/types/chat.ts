@@ -44,6 +44,7 @@ export interface SideThread {
   sourceId: number
   paragraph?: number
   quote: string
+  model?: ModelProvider
   includeMainContext?: boolean
   messages: Message[]
 }

@@ -23,7 +23,7 @@ export function ChatComposer({
   input,
   model,
   modelOpen,
-  placeholder = 'Ask Panda...',
+  placeholder = 'Ask Arbor...',
   composeRef,
   modelPickerRef,
   leftIcon,

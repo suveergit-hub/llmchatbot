@@ -103,7 +103,7 @@ export default function App() {
 
   // Save theme, chats, active chat ID, and saved branches whenever they change
   useEffect(() => {
-    document.title = 'Panda'
+    document.title = 'Arbor'
     document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light'
     saveToStorage('thread-theme', darkMode ? 'dark' : 'light')
   }, [darkMode])
@@ -220,6 +220,10 @@ export default function App() {
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && activeChat) {
+        e.preventDefault()
+        setSearchOpen(true)
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         newChat()
@@ -368,8 +372,7 @@ export default function App() {
     setTimeout(() => compose.current?.focus(), 0)
   }
 
-  function openChat(chatId: string) {
-    if (chatId === activeChat?.id) return
+  function openChat(chatId: string, highlightQuery?: string) {
     setSideThread(null)
     setSideInput('')
     setBranchTarget(null)
@@ -377,7 +380,13 @@ export default function App() {
     setBranchInput('')
     setActiveChatId(chatId)
     setSidebar(false)
-    setSearch('')
+    if (highlightQuery) {
+      setSearch(highlightQuery)
+      setSearchOpen(true)
+    } else {
+      setSearch('')
+      setSearchOpen(false)
+    }
   }
 
   function togglePinChat(chatId: string) {
@@ -510,6 +519,56 @@ export default function App() {
     )
   }
 
+  function deleteBranch(branchId: number) {
+    updateActiveChatMessages(prev =>
+      prev.map(m => ({
+        ...m,
+        branches: m.branches?.filter(b => b.id !== branchId),
+      })),
+    )
+  }
+
+  function editAndResendMessage(messageId: number, newText: string) {
+    const timestamp = Date.now()
+    updateActiveChatMessages(prev => {
+      const idx = prev.findIndex(m => m.id === messageId)
+      if (idx === -1) return prev
+      const before = prev.slice(0, idx)
+      return [
+        ...before,
+        { ...prev[idx], text: newText, createdAt: timestamp },
+        {
+          id: timestamp + 1,
+          role: 'assistant',
+          text: demoAnswerFor(newText),
+          createdAt: timestamp,
+        },
+      ]
+    })
+  }
+
+  function regenerateMessage(messageId: number) {
+    const timestamp = Date.now()
+    updateActiveChatMessages(prev => {
+      const idx = prev.findIndex(m => m.id === messageId)
+      if (idx === -1) return prev
+      const prevUserPrompt =
+        prev
+          .slice(0, idx)
+          .reverse()
+          .find(m => m.role === 'user')?.text ?? 'this topic'
+      return prev.map((m, i) =>
+        i === idx
+          ? {
+              ...m,
+              text: demoAnswerFor(`${prevUserPrompt} (${model})`),
+              createdAt: timestamp,
+            }
+          : m,
+      )
+    })
+  }
+
   function captureSelection(id: number, paragraph: number, element: HTMLElement) {
     const selected = window.getSelection()
     const quote = selected?.toString().trim()
@@ -563,6 +622,23 @@ export default function App() {
     setSavedThreads(prev =>
       prev.map(thread => (thread.id === updatedThread.id ? updatedThread : thread)),
     )
+  }
+
+  function changeSideThreadModel(nextModel: ModelProvider) {
+    if (!sideThread) return
+    const updatedThread: SideThread = { ...sideThread, model: nextModel }
+    setSideThread(updatedThread)
+    setSavedThreads(prev =>
+      prev.map(thread => (thread.id === updatedThread.id ? updatedThread : thread)),
+    )
+  }
+
+  function deleteSideThread(threadId: number) {
+    setSavedThreads(prev => prev.filter(thread => thread.id !== threadId))
+    if (sideThread?.id === threadId) {
+      setSideThread(null)
+      setSideInput('')
+    }
   }
 
   function reopenSideThread(thread: SideThread) {
@@ -656,7 +732,7 @@ export default function App() {
           onHideDesktop={() => setDesktopSidebar(false)}
           onGoHome={goHome}
           onNewChat={newChat}
-          onOpenSearch={() => {
+          onOpenInThreadSearch={() => {
             setSearchOpen(true)
             setSidebar(false)
           }}
@@ -671,6 +747,7 @@ export default function App() {
           onRenameNotebook={renameNotebook}
           onDeleteNotebook={deleteNotebook}
           onReopenSideThread={reopenSideThread}
+          onDeleteSideThread={deleteSideThread}
           onOpenAccount={() => setAccount(true)}
         />
       )}
@@ -693,8 +770,8 @@ export default function App() {
           </button>
         )}
 
-        {searchOpen && (
-          <div className="flex items-center gap-3 border-b border-[#e2e7dc] bg-[#f4f6ef] px-6 py-2">
+        {searchOpen && activeChat && (
+          <div className="flex items-center gap-3 border-b border-black/10 px-6 py-2 dark:border-white/10">
             <Icon name="search" />
             <input
               autoFocus
@@ -704,7 +781,7 @@ export default function App() {
               aria-label="Search conversation"
               className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none"
             />
-            <span className="text-xs">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">
               {search ? `${matchCount} messages` : 'Search this thread'}
             </span>
             <button
@@ -856,6 +933,23 @@ export default function App() {
               className="flex-1 overflow-y-auto px-5 md:px-10"
             >
               <div className="mx-auto max-w-[760px] pb-20 pt-8">
+                {activeChat.notebookId &&
+                  (() => {
+                    const chatNotebook = notebooks.find(n => n.id === activeChat.notebookId)
+                    if (!chatNotebook) return null
+                    return (
+                      <div className="mb-5">
+                        <button
+                          type="button"
+                          onClick={() => openNotebook(chatNotebook.id)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-indigo-700/20 px-3 py-1 text-xs font-medium text-indigo-700 transition-colors dark:border-[rgba(166,183,255,0.25)] dark:text-[rgb(166,183,255)]"
+                        >
+                          <Icon name="book" className="h-3.5 w-3.5" />
+                          <span>{chatNotebook.name}</span>
+                        </button>
+                      </div>
+                    )
+                  })()}
                 {messages.map(message => (
                   <MessageItem
                     key={message.id}
@@ -875,6 +969,7 @@ export default function App() {
                     )}
                     onCaptureSelection={captureSelection}
                     onToggleBranch={toggleBranch}
+                    onDeleteBranch={deleteBranch}
                     onBranchInputChange={setBranchInput}
                     onAddBranch={addBranch}
                     onCancelBranch={() => {
@@ -883,6 +978,8 @@ export default function App() {
                       setBranchInput('')
                     }}
                     onCopyMessage={copyMessage}
+                    onEditUserMessage={editAndResendMessage}
+                    onRegenerateMessage={regenerateMessage}
                     onOpenSideThread={openSideThread}
                     onReopenSideThread={reopenSideThread}
                   />
@@ -941,7 +1038,7 @@ export default function App() {
               className="flex h-9 cursor-pointer items-center gap-2 rounded-full px-3.5 text-xs font-medium hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
             >
               <Icon name="chat" className="h-3.5 w-3.5" />
-              Ask Panda
+              Ask Arbor
             </button>
             <button
               type="button"
@@ -985,7 +1082,9 @@ export default function App() {
           themeToggle={themeToggle}
           onInputChange={setSideInput}
           onSend={sendSideMessage}
+          onChangeModel={changeSideThreadModel}
           onToggleContext={toggleSideThreadContext}
+          onDeleteThread={deleteSideThread}
           onClose={closeSideThread}
         />
       )}
@@ -994,7 +1093,7 @@ export default function App() {
         <div
           ref={askPopup}
           style={{ left: selection.x, top: selection.y }}
-          className="fixed z-40 flex items-center gap-1 rounded-xl border border-[#cad9be] bg-[#fbfdf8] p-1 shadow-[0_4px_20px_#263d2926]"
+          className="fixed z-40 flex items-center gap-1 rounded-xl border border-indigo-700/20 bg-white p-1 shadow-lg dark:border-[rgba(166,183,255,0.25)]"
           onKeyDown={e => {
             if (e.key === 'Escape') setSelection(null)
           }}
@@ -1003,7 +1102,7 @@ export default function App() {
             type="button"
             onPointerDown={e => e.preventDefault()}
             onClick={() => setBranchTarget({ id: selection.id, quote: selection.quote })}
-            className={`${BUTTON_CLASS} flex items-center gap-2 bg-[#e7efdf] px-4 text-sm font-medium text-[#31543c] hover:bg-[#dbe8cf]`}
+            className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg bg-indigo-600/10 px-3.5 text-sm font-medium text-indigo-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:bg-[rgba(166,183,255,0.14)] dark:text-[rgb(166,183,255)]"
           >
             <Icon name="chat" className="h-3.5 w-3.5" />
             Ask
@@ -1020,9 +1119,9 @@ export default function App() {
                 })
               }
             }}
-            className={`${BUTTON_CLASS} flex items-center gap-2 px-3 text-sm font-medium text-[#31543c] hover:bg-[#edf3e6]`}
+            className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-medium text-zinc-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-zinc-200"
           >
-            <Icon name="branch" />
+            <Icon name="branch" className="h-3.5 w-3.5" />
             Branch
           </button>
         </div>

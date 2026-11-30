@@ -18,9 +18,9 @@ interface SidebarProps {
   onHideDesktop: () => void
   onGoHome: () => void
   onNewChat: () => void
-  onOpenSearch: () => void
+  onOpenInThreadSearch: () => void
   onEnterFocusMode: () => void
-  onOpenChat: (chatId: string) => void
+  onOpenChat: (chatId: string, highlightQuery?: string) => void
   onTogglePinChat: (chatId: string) => void
   onRenameChat: (chatId: string, newTitle: string) => void
   onDeleteChat: (chatId: string) => void
@@ -30,6 +30,7 @@ interface SidebarProps {
   onRenameNotebook: (notebookId: string, name: string) => void
   onDeleteNotebook: (notebookId: string) => void
   onReopenSideThread: (thread: SideThread) => void
+  onDeleteSideThread: (threadId: number) => void
   onOpenAccount: () => void
 }
 
@@ -59,7 +60,7 @@ export function Sidebar({
   onHideDesktop,
   onGoHome,
   onNewChat,
-  onOpenSearch,
+  onOpenInThreadSearch,
   onEnterFocusMode,
   onOpenChat,
   onTogglePinChat,
@@ -71,6 +72,7 @@ export function Sidebar({
   onRenameNotebook,
   onDeleteNotebook,
   onReopenSideThread,
+  onDeleteSideThread,
   onOpenAccount,
 }: SidebarProps) {
   const [menuState, setMenuState] = useState<MenuTarget | null>(null)
@@ -81,6 +83,8 @@ export function Sidebar({
   const [editingNotebookId, setEditingNotebookId] = useState<string | null>(null)
   const [editingNotebookName, setEditingNotebookName] = useState('')
   const [savedBranchesOpen, setSavedBranchesOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   const menuRef = useRef<HTMLDivElement>(null)
 
   // Close the options menu when clicking outside or pressing Escape
@@ -146,6 +150,14 @@ export function Sidebar({
     setEditingNotebookName('')
   }
 
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+
+  function chatMatchesSearch(chat: Chat) {
+    if (!normalizedQuery) return true
+    if (chat.title.toLowerCase().includes(normalizedQuery)) return true
+    return chat.messages.some(m => m.text.toLowerCase().includes(normalizedQuery))
+  }
+
   function renderChatRow(chat: Chat) {
     const isActive = activeChatId === chat.id
     const isMenuOpen = menuState?.kind === 'chat' && menuState.id === chat.id
@@ -183,7 +195,7 @@ export function Sidebar({
         <button
           type="button"
           aria-current={isActive ? 'page' : undefined}
-          onClick={() => onOpenChat(chat.id)}
+          onClick={() => onOpenChat(chat.id, normalizedQuery || undefined)}
           className={`${SIDEBAR_ITEM} pr-8 ${
             isActive ? 'font-medium' : 'text-zinc-600 dark:text-zinc-400'
           }`}
@@ -275,8 +287,21 @@ export function Sidebar({
     )
   }
 
-  const pinnedChats = chats.filter(c => c.pinned)
-  const regularChats = chats.filter(c => !c.pinned)
+  const filteredNotebooks = normalizedQuery
+    ? notebooks.filter(nb => nb.name.toLowerCase().includes(normalizedQuery))
+    : notebooks
+  const filteredChats = chats.filter(chatMatchesSearch)
+  const pinnedChats = filteredChats.filter(c => c.pinned)
+  const regularChats = filteredChats.filter(c => !c.pinned)
+  const filteredThreads = normalizedQuery
+    ? savedThreads.filter(
+        t =>
+          t.chat.toLowerCase().includes(normalizedQuery) ||
+          t.quote.toLowerCase().includes(normalizedQuery) ||
+          t.messages.some(m => m.text.toLowerCase().includes(normalizedQuery)),
+      )
+    : savedThreads
+
   const menuChat = menuState?.kind === 'chat' ? chats.find(c => c.id === menuState.id) : null
   const menuNotebook =
     menuState?.kind === 'notebook' ? notebooks.find(n => n.id === menuState.id) : null
@@ -301,7 +326,7 @@ export function Sidebar({
         <div className="mb-7 flex items-center justify-between gap-2">
           <a
             href="#"
-            aria-label="Panda home"
+            aria-label="Arbor home"
             className="flex shrink-0 items-center gap-2 whitespace-nowrap px-1.5 text-[22px] font-semibold tracking-[-1px]"
             onClick={e => {
               e.preventDefault()
@@ -311,7 +336,7 @@ export function Sidebar({
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#274f3e] text-[#e5f1d9]">
               <Icon name="branch" className="h-4 w-4" />
             </span>
-            panda
+            arbor
             <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#71946b]" />
           </a>
 
@@ -347,10 +372,59 @@ export function Sidebar({
             <span className="ml-auto text-xs text-zinc-400 dark:text-zinc-500">⌘K</span>
           </button>
 
-          <button type="button" onClick={onOpenSearch} className={SIDEBAR_ITEM}>
-            <Icon name="search" />
-            <span>Search conversations</span>
-          </button>
+          {searchOpen ? (
+            <div className="space-y-1 pt-1">
+              <div className="flex items-center gap-2 rounded-lg border border-black/10 px-2.5 py-1.5 dark:border-white/10">
+                <Icon name="search" className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                <input
+                  autoFocus
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Escape') {
+                      setSearchOpen(false)
+                      setSearchQuery('')
+                    }
+                  }}
+                  placeholder="Search chats & messages..."
+                  aria-label="Search conversations"
+                  className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Close sidebar search"
+                  onClick={() => {
+                    setSearchOpen(false)
+                    setSearchQuery('')
+                  }}
+                  className="cursor-pointer opacity-60 hover:opacity-100"
+                >
+                  <Icon name="close" className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {activeChatId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenInThreadSearch()
+                    onClose()
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-medium text-indigo-700 underline-offset-2 hover:underline dark:text-[rgb(166,183,255)]"
+                >
+                  Find inside current chat (Ctrl+F)
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className={SIDEBAR_ITEM}
+            >
+              <Icon name="search" />
+              <span>Search conversations</span>
+            </button>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto pt-6">
@@ -359,42 +433,43 @@ export function Sidebar({
               NOTEBOOKS
             </div>
             <div className="space-y-0.5">
-              {notebooks.map(renderNotebookRow)}
-              {creatingNotebook ? (
-                <form
-                  onSubmit={e => {
-                    e.preventDefault()
-                    submitNewNotebook()
-                  }}
-                  className="flex items-center gap-2 rounded-lg px-2 py-1"
-                >
-                  <Icon name="book" className="h-4 w-4 shrink-0 opacity-70" />
-                  <input
-                    autoFocus
-                    aria-label="New notebook name"
-                    placeholder="Notebook name..."
-                    value={newNotebookName}
-                    onChange={e => setNewNotebookName(e.target.value)}
-                    onBlur={submitNewNotebook}
-                    onKeyDown={e => {
-                      if (e.key === 'Escape') {
-                        setCreatingNotebook(false)
-                        setNewNotebookName('')
-                      }
+              {filteredNotebooks.map(renderNotebookRow)}
+              {!normalizedQuery &&
+                (creatingNotebook ? (
+                  <form
+                    onSubmit={e => {
+                      e.preventDefault()
+                      submitNewNotebook()
                     }}
-                    className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
-                  />
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setCreatingNotebook(true)}
-                  className={`${SIDEBAR_ITEM} text-zinc-600 dark:text-zinc-400`}
-                >
-                  <Icon name="plus" />
-                  <span>New notebook</span>
-                </button>
-              )}
+                    className="flex items-center gap-2 rounded-lg px-2 py-1"
+                  >
+                    <Icon name="book" className="h-4 w-4 shrink-0 opacity-70" />
+                    <input
+                      autoFocus
+                      aria-label="New notebook name"
+                      placeholder="Notebook name..."
+                      value={newNotebookName}
+                      onChange={e => setNewNotebookName(e.target.value)}
+                      onBlur={submitNewNotebook}
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') {
+                          setCreatingNotebook(false)
+                          setNewNotebookName('')
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
+                    />
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setCreatingNotebook(true)}
+                    className={`${SIDEBAR_ITEM} text-zinc-600 dark:text-zinc-400`}
+                  >
+                    <Icon name="plus" />
+                    <span>New notebook</span>
+                  </button>
+                ))}
             </div>
           </div>
 
@@ -414,56 +489,74 @@ export function Sidebar({
           </div>
           <nav className="space-y-0.5" aria-label="Conversations">
             {regularChats.map(renderChatRow)}
+            {normalizedQuery && filteredChats.length === 0 && (
+              <p className="px-2.5 py-2 text-xs text-zinc-400 dark:text-zinc-500">
+                No matching conversations
+              </p>
+            )}
           </nav>
         </div>
 
-        {savedThreads.length > 0 && (
+        {filteredThreads.length > 0 && (
           <section
             className="mt-3 border-t border-black/10 pt-2 dark:border-white/10"
             aria-label="Saved branches"
           >
             <button
               type="button"
-              aria-expanded={savedBranchesOpen}
+              aria-expanded={savedBranchesOpen || Boolean(normalizedQuery)}
               onClick={() => setSavedBranchesOpen(prev => !prev)}
               className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-[11px] font-medium tracking-wider text-zinc-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 dark:text-zinc-500"
             >
               <span>SAVED BRANCHES</span>
               <span className="flex items-center gap-1.5">
-                <span>{savedThreads.length}</span>
+                <span>{filteredThreads.length}</span>
                 <Icon
                   name="chevron"
-                  className={`h-3.5 w-3.5 transition-transform ${savedBranchesOpen ? 'rotate-90' : ''}`}
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    savedBranchesOpen || normalizedQuery ? 'rotate-90' : ''
+                  }`}
                 />
               </span>
             </button>
 
-            {savedBranchesOpen && (
+            {(savedBranchesOpen || Boolean(normalizedQuery)) && (
               <>
                 <nav
                   aria-label="Reopen saved branch"
                   className="mt-1 max-h-40 space-y-0.5 overflow-y-auto"
                 >
-                  {savedThreads.map(thread => {
+                  {filteredThreads.map(thread => {
                     const promptCount = thread.messages.filter(m => m.role === 'user').length
                     return (
-                      <button
-                        key={thread.id}
-                        type="button"
-                        onClick={() => onReopenSideThread(thread)}
-                        aria-pressed={activeSideThreadId === thread.id}
-                        className={SIDEBAR_ITEM}
-                      >
-                        <Icon name="branch" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium">
-                            {thread.messages[0]?.text || 'Side thread'}
+                      <div key={thread.id} className="group relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => onReopenSideThread(thread)}
+                          aria-pressed={activeSideThreadId === thread.id}
+                          className={`${SIDEBAR_ITEM} pr-8`}
+                        >
+                          <Icon name="branch" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">
+                              {thread.messages[0]?.text || 'Side thread'}
+                            </span>
+                            <span className="block truncate text-xs text-zinc-400 dark:text-zinc-500">
+                              {promptCount} {promptCount === 1 ? 'prompt' : 'prompts'} ·{' '}
+                              {thread.chat}
+                            </span>
                           </span>
-                          <span className="block truncate text-xs text-zinc-400 dark:text-zinc-500">
-                            {promptCount} {promptCount === 1 ? 'prompt' : 'prompts'} · {thread.chat}
-                          </span>
-                        </span>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete saved branch"
+                          title="Delete saved branch"
+                          onClick={() => onDeleteSideThread(thread.id)}
+                          className="absolute right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:text-red-500 group-hover:opacity-100 focus-visible:opacity-100"
+                        >
+                          <Icon name="trash" className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     )
                   })}
                 </nav>

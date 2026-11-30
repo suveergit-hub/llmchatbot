@@ -1,5 +1,5 @@
-import type { ReactNode, RefObject } from 'react'
-import { BUTTON_CLASS, type ModelProvider, type SideThread } from '../types/chat'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { BUTTON_CLASS, MODELS, type ModelProvider, type SideThread } from '../types/chat'
 import { formatRelativeTime } from '../utils/time'
 import { Icon } from './Icon'
 
@@ -14,7 +14,9 @@ interface SideThreadPanelProps {
   themeToggle: ReactNode
   onInputChange: (value: string) => void
   onSend: () => void
+  onChangeModel: (model: ModelProvider) => void
   onToggleContext: () => void
+  onDeleteThread: (threadId: number) => void
   onClose: () => void
 }
 
@@ -29,20 +31,42 @@ export function SideThreadPanel({
   themeToggle,
   onInputChange,
   onSend,
+  onChangeModel,
   onToggleContext,
+  onDeleteThread,
   onClose,
 }: SideThreadPanelProps) {
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const modelMenuRef = useRef<HTMLDivElement>(null)
+  const threadModel = sideThread.model ?? model
   const includeMainContext = sideThread.includeMainContext ?? true
+
+  useEffect(() => {
+    if (!modelMenuOpen) return
+    const dismiss = (e: PointerEvent) => {
+      if (!modelMenuRef.current?.contains(e.target as Node)) setModelMenuOpen(false)
+    }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [modelMenuOpen])
+
   return (
     <aside
       aria-label="Branch conversation"
       className="flex min-w-0 flex-1 flex-col border-l border-indigo-700/20 bg-indigo-50/40 dark:border-[rgba(166,183,255,0.28)] dark:bg-[rgba(255,255,255,0.03)] md:w-[42%] md:max-w-[480px] md:flex-none"
       onKeyDown={e => {
-        if (e.key === 'Escape') onClose()
+        if (e.key === 'Escape' && !modelMenuOpen) onClose()
       }}
     >
-      <header className="flex min-h-[83px] items-center gap-3 border-b border-indigo-700/10 px-5 dark:border-[rgba(166,183,255,0.14)]">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-700 dark:bg-[rgba(166,183,255,0.12)] dark:text-[rgb(166,183,255)]">
+      <header className="flex min-h-[83px] items-center gap-2 border-b border-indigo-700/10 px-5 dark:border-[rgba(166,183,255,0.14)]">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-700 dark:bg-[rgba(166,183,255,0.12)] dark:text-[rgb(166,183,255)]">
           <Icon name="branch" />
         </span>
         <div className="min-w-0 flex-1">
@@ -54,16 +78,25 @@ export function SideThreadPanel({
               ? branchStorageError
                 ? 'Session only · Storage unavailable'
                 : 'Autosaved on this device'
-              : `A new direction · ${model}`}
+              : `A new direction · ${threadModel}`}
           </p>
         </div>
         <div className="md:hidden">{themeToggle}</div>
         <button
           type="button"
+          aria-label="Delete branch"
+          title="Delete branch"
+          onClick={() => onDeleteThread(sideThread.id)}
+          className={`${BUTTON_CLASS} px-2.5 text-zinc-400 hover:text-red-500`}
+        >
+          <Icon name="trash" />
+        </button>
+        <button
+          type="button"
           aria-label="Close side thread"
           title="Close side thread"
           onClick={onClose}
-          className={`${BUTTON_CLASS} px-3`}
+          className={`${BUTTON_CLASS} px-2.5`}
         >
           <Icon name="close" />
         </button>
@@ -144,7 +177,7 @@ export function SideThreadPanel({
             >
               <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                 <span className="flex items-center gap-2">
-                  {message.role === 'user' ? 'You' : `Panda · ${model}`}
+                  {message.role === 'user' ? 'You' : `Arbor · ${threadModel}`}
                 </span>
                 {timeLabel && (
                   <span className="font-normal text-[11px] text-zinc-400 dark:text-zinc-500">
@@ -188,7 +221,37 @@ export function SideThreadPanel({
             rows={1}
             className="max-h-28 min-w-0 flex-1 resize-none py-1.5 text-sm leading-5 outline-none"
           />
-          <span className="shrink-0 text-xs text-[#617056]">{model}</span>
+
+          <div ref={modelMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-expanded={modelMenuOpen}
+              onClick={() => setModelMenuOpen(prev => !prev)}
+              className="flex h-8 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-600 transition-colors dark:text-zinc-300"
+            >
+              <span>{threadModel}</span>
+              <Icon name="chevron" className="h-3 w-3 rotate-90" />
+            </button>
+            {modelMenuOpen && (
+              <div className="absolute bottom-11 right-0 z-20 w-44 rounded-xl border border-[#dbe3d3] bg-white p-1.5 shadow-lg">
+                {MODELS.map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      onChangeModel(m)
+                      setModelMenuOpen(false)
+                    }}
+                    className={`${BUTTON_CLASS} flex w-full items-center justify-between px-3 text-sm`}
+                  >
+                    {m}
+                    {threadModel === m && <Icon name="check" />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
             type="submit"
             aria-label="Send branch message"

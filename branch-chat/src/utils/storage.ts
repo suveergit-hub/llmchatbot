@@ -28,8 +28,8 @@ export function saveToStorage(key: string, value: unknown): void {
  */
 export function isStorageBlocked(): boolean {
   try {
-    localStorage.setItem('__panda_storage_test', '1')
-    localStorage.removeItem('__panda_storage_test')
+    localStorage.setItem('__arbor_storage_test', '1')
+    localStorage.removeItem('__arbor_storage_test')
     return false
   } catch {
     return true

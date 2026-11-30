@@ -19,6 +19,7 @@ export type IconName =
   | 'pencil'
   | 'trash'
   | 'book'
+  | 'refresh'
 
 const ICON_PATHS: Record<IconName, string> = {
   plus: 'M12 5v14M5 12h14',
@@ -41,6 +42,7 @@ const ICON_PATHS: Record<IconName, string> = {
   pencil: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
   trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6',
   book: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19v20H6.5a2.5 2.5 0 0 1 0-5H19',
+  refresh: 'M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5',
 }
 
 export function Icon({ name, className = '' }: { name: IconName; className?: string }) {
