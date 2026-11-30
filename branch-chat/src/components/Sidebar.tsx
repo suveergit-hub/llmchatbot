@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { Chat, SideThread } from '../types/chat'
+import type { Chat, Notebook, SideThread } from '../types/chat'
 import { Icon } from './Icon'
 
 interface SidebarProps {
   open: boolean
   desktopOpen: boolean
   chats: Chat[]
-  activeChatId: string
+  notebooks: Notebook[]
+  activeChatId: string | null
+  activeNotebookId: string | null
   savedThreads: SideThread[]
   activeSideThreadId: number | null
   branchStorageError: boolean
@@ -22,9 +24,18 @@ interface SidebarProps {
   onTogglePinChat: (chatId: string) => void
   onRenameChat: (chatId: string, newTitle: string) => void
   onDeleteChat: (chatId: string) => void
+  onAssignChatNotebook: (chatId: string, notebookId?: string) => void
+  onOpenNotebook: (notebookId: string) => void
+  onCreateNotebook: (name: string) => void
+  onRenameNotebook: (notebookId: string, name: string) => void
+  onDeleteNotebook: (notebookId: string) => void
   onReopenSideThread: (thread: SideThread) => void
   onOpenAccount: () => void
 }
+
+type MenuTarget =
+  | { kind: 'chat'; id: string; x: number; y: number }
+  | { kind: 'notebook'; id: string; x: number; y: number }
 
 const SIDEBAR_ITEM =
   'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700'
@@ -36,7 +47,9 @@ export function Sidebar({
   open,
   desktopOpen,
   chats,
+  notebooks,
   activeChatId,
+  activeNotebookId,
   savedThreads,
   activeSideThreadId,
   branchStorageError,
@@ -52,16 +65,25 @@ export function Sidebar({
   onTogglePinChat,
   onRenameChat,
   onDeleteChat,
+  onAssignChatNotebook,
+  onOpenNotebook,
+  onCreateNotebook,
+  onRenameNotebook,
+  onDeleteNotebook,
   onReopenSideThread,
   onOpenAccount,
 }: SidebarProps) {
-  const [menuState, setMenuState] = useState<{ chatId: string; x: number; y: number } | null>(null)
+  const [menuState, setMenuState] = useState<MenuTarget | null>(null)
   const [editingChatId, setEditingChatId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const [creatingNotebook, setCreatingNotebook] = useState(false)
+  const [newNotebookName, setNewNotebookName] = useState('')
+  const [editingNotebookId, setEditingNotebookId] = useState<string | null>(null)
+  const [editingNotebookName, setEditingNotebookName] = useState('')
   const [savedBranchesOpen, setSavedBranchesOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
 
-  // Close the chat options menu when clicking outside or pressing Escape
+  // Close the options menu when clicking outside or pressing Escape
   useEffect(() => {
     if (!menuState) return
     const dismiss = (e: PointerEvent) => {
@@ -78,34 +100,55 @@ export function Sidebar({
     }
   }, [menuState])
 
-  function startRename(chat: Chat) {
+  function openMenu(kind: 'chat' | 'notebook', id: string, buttonEl: HTMLButtonElement) {
+    if (menuState?.kind === kind && menuState.id === id) {
+      setMenuState(null)
+      return
+    }
+    const rect = buttonEl.getBoundingClientRect()
+    const x = Math.min(rect.left, window.innerWidth - 180)
+    const estimatedHeight = kind === 'chat' ? 160 + notebooks.length * 32 : 96
+    const y =
+      rect.bottom + estimatedHeight < window.innerHeight
+        ? rect.bottom + 4
+        : Math.max(12, rect.top - estimatedHeight)
+    setMenuState({ kind, id, x, y })
+  }
+
+  function startRenameChat(chat: Chat) {
     setMenuState(null)
     setEditingChatId(chat.id)
     setEditingTitle(chat.title)
   }
 
-  function saveRename(chatId: string) {
-    if (editingTitle.trim()) {
-      onRenameChat(chatId, editingTitle.trim())
-    }
+  function saveRenameChat(chatId: string) {
+    if (editingTitle.trim()) onRenameChat(chatId, editingTitle.trim())
     setEditingChatId(null)
     setEditingTitle('')
   }
 
-  function openMenu(chatId: string, buttonEl: HTMLButtonElement) {
-    if (menuState?.chatId === chatId) {
-      setMenuState(null)
-      return
-    }
-    const rect = buttonEl.getBoundingClientRect()
-    const x = Math.min(rect.left, window.innerWidth - 160)
-    const y = rect.bottom + 130 < window.innerHeight ? rect.bottom + 4 : rect.top - 128
-    setMenuState({ chatId, x, y })
+  function submitNewNotebook() {
+    const trimmed = newNotebookName.trim()
+    if (trimmed) onCreateNotebook(trimmed)
+    setCreatingNotebook(false)
+    setNewNotebookName('')
+  }
+
+  function startRenameNotebook(notebook: Notebook) {
+    setMenuState(null)
+    setEditingNotebookId(notebook.id)
+    setEditingNotebookName(notebook.name)
+  }
+
+  function saveRenameNotebook(notebookId: string) {
+    if (editingNotebookName.trim()) onRenameNotebook(notebookId, editingNotebookName.trim())
+    setEditingNotebookId(null)
+    setEditingNotebookName('')
   }
 
   function renderChatRow(chat: Chat) {
     const isActive = activeChatId === chat.id
-    const isMenuOpen = menuState?.chatId === chat.id
+    const isMenuOpen = menuState?.kind === 'chat' && menuState.id === chat.id
 
     if (editingChatId === chat.id) {
       return (
@@ -113,7 +156,7 @@ export function Sidebar({
           key={chat.id}
           onSubmit={e => {
             e.preventDefault()
-            saveRename(chat.id)
+            saveRenameChat(chat.id)
           }}
           className="flex items-center gap-1.5 rounded-lg px-2 py-1"
         >
@@ -122,7 +165,7 @@ export function Sidebar({
             aria-label="Rename conversation"
             value={editingTitle}
             onChange={e => setEditingTitle(e.target.value)}
-            onBlur={() => saveRename(chat.id)}
+            onBlur={() => saveRenameChat(chat.id)}
             onKeyDown={e => {
               if (e.key === 'Escape') {
                 setEditingChatId(null)
@@ -153,7 +196,75 @@ export function Sidebar({
           type="button"
           aria-label={`Options for ${chat.title}`}
           aria-expanded={isMenuOpen}
-          onClick={e => openMenu(chat.id, e.currentTarget)}
+          onClick={e => openMenu('chat', chat.id, e.currentTarget)}
+          className={`absolute right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-500 transition-opacity focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 dark:text-zinc-400 ${
+            isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <Icon name="more" className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    )
+  }
+
+  function renderNotebookRow(notebook: Notebook) {
+    const isActive = activeNotebookId === notebook.id && !activeChatId
+    const isMenuOpen = menuState?.kind === 'notebook' && menuState.id === notebook.id
+    const count = chats.filter(c => c.notebookId === notebook.id).length
+
+    if (editingNotebookId === notebook.id) {
+      return (
+        <form
+          key={notebook.id}
+          onSubmit={e => {
+            e.preventDefault()
+            saveRenameNotebook(notebook.id)
+          }}
+          className="flex items-center gap-1.5 rounded-lg px-2 py-1"
+        >
+          <Icon name="book" className="h-4 w-4 shrink-0 opacity-70" />
+          <input
+            autoFocus
+            aria-label="Rename notebook"
+            value={editingNotebookName}
+            onChange={e => setEditingNotebookName(e.target.value)}
+            onBlur={() => saveRenameNotebook(notebook.id)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                setEditingNotebookId(null)
+                setEditingNotebookName('')
+              }
+            }}
+            className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
+          />
+        </form>
+      )
+    }
+
+    return (
+      <div key={notebook.id} className="group relative flex items-center">
+        <button
+          type="button"
+          aria-current={isActive ? 'page' : undefined}
+          onClick={() => onOpenNotebook(notebook.id)}
+          className={`${SIDEBAR_ITEM} pr-8 ${
+            isActive ? 'font-medium' : 'text-zinc-600 dark:text-zinc-400'
+          }`}
+        >
+          <Icon name="book" className="h-4 w-4 shrink-0 opacity-75" />
+          <span className="min-w-0 flex-1 truncate">{notebook.name}</span>
+          {count > 0 && (
+            <span className="text-[11px] text-zinc-400 group-hover:opacity-0 dark:text-zinc-500">
+              {count}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          aria-label={`Options for ${notebook.name}`}
+          aria-expanded={isMenuOpen}
+          onClick={e => openMenu('notebook', notebook.id, e.currentTarget)}
           className={`absolute right-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-500 transition-opacity focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 dark:text-zinc-400 ${
             isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
@@ -166,7 +277,9 @@ export function Sidebar({
 
   const pinnedChats = chats.filter(c => c.pinned)
   const regularChats = chats.filter(c => !c.pinned)
-  const menuChat = menuState ? chats.find(c => c.id === menuState.chatId) : null
+  const menuChat = menuState?.kind === 'chat' ? chats.find(c => c.id === menuState.id) : null
+  const menuNotebook =
+    menuState?.kind === 'notebook' ? notebooks.find(n => n.id === menuState.id) : null
 
   return (
     <>
@@ -241,6 +354,50 @@ export function Sidebar({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto pt-6">
+          <div className="mb-5">
+            <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
+              NOTEBOOKS
+            </div>
+            <div className="space-y-0.5">
+              {notebooks.map(renderNotebookRow)}
+              {creatingNotebook ? (
+                <form
+                  onSubmit={e => {
+                    e.preventDefault()
+                    submitNewNotebook()
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-2 py-1"
+                >
+                  <Icon name="book" className="h-4 w-4 shrink-0 opacity-70" />
+                  <input
+                    autoFocus
+                    aria-label="New notebook name"
+                    placeholder="Notebook name..."
+                    value={newNotebookName}
+                    onChange={e => setNewNotebookName(e.target.value)}
+                    onBlur={submitNewNotebook}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') {
+                        setCreatingNotebook(false)
+                        setNewNotebookName('')
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCreatingNotebook(true)}
+                  className={`${SIDEBAR_ITEM} text-zinc-600 dark:text-zinc-400`}
+                >
+                  <Icon name="plus" />
+                  <span>New notebook</span>
+                </button>
+              )}
+            </div>
+          </div>
+
           {pinnedChats.length > 0 && (
             <div className="mb-5">
               <div className="mb-2 px-2.5 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
@@ -350,7 +507,7 @@ export function Sidebar({
           ref={menuRef}
           role="menu"
           style={{ left: menuState.x, top: menuState.y }}
-          className="fixed z-50 w-36 rounded-xl border border-[#dbe3d3] bg-white p-1 shadow-lg"
+          className="fixed z-50 w-44 rounded-xl border border-[#dbe3d3] bg-white p-1 shadow-lg"
         >
           <button
             type="button"
@@ -367,7 +524,65 @@ export function Sidebar({
           <button
             type="button"
             role="menuitem"
-            onClick={() => startRename(menuChat)}
+            onClick={() => startRenameChat(menuChat)}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors"
+          >
+            <Icon name="pencil" className="h-3.5 w-3.5" />
+            Rename
+          </button>
+
+          {notebooks.length > 0 && (
+            <div className="my-1 border-t border-black/10 pt-1 dark:border-white/10">
+              <p className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                Notebook
+              </p>
+              {notebooks.map(nb => {
+                const inThisNotebook = menuChat.notebookId === nb.id
+                return (
+                  <button
+                    key={nb.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onAssignChatNotebook(menuChat.id, inThisNotebook ? undefined : nb.id)
+                      setMenuState(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors"
+                  >
+                    <span className="truncate">{nb.name}</span>
+                    {inThisNotebook && <Icon name="check" className="h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onDeleteChat(menuChat.id)
+              setMenuState(null)
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-red-600 transition-colors dark:text-red-400"
+          >
+            <Icon name="trash" className="h-3.5 w-3.5" />
+            Delete
+          </button>
+        </div>
+      )}
+
+      {menuState && menuNotebook && (
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ left: menuState.x, top: menuState.y }}
+          className="fixed z-50 w-36 rounded-xl border border-[#dbe3d3] bg-white p-1 shadow-lg"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => startRenameNotebook(menuNotebook)}
             className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors"
           >
             <Icon name="pencil" className="h-3.5 w-3.5" />
@@ -377,7 +592,7 @@ export function Sidebar({
             type="button"
             role="menuitem"
             onClick={() => {
-              onDeleteChat(menuChat.id)
+              onDeleteNotebook(menuNotebook.id)
               setMenuState(null)
             }}
             className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-red-600 transition-colors dark:text-red-400"

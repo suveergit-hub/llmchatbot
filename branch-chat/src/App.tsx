@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { ChatComposer } from './components/ChatComposer'
 import { Icon } from './components/Icon'
+import { InteractiveDots } from './components/InteractiveDots'
 import { MessageItem } from './components/MessageItem'
 import { Sidebar } from './components/Sidebar'
 import { SideThreadPanel } from './components/SideThreadPanel'
@@ -7,11 +9,11 @@ import { WorkspaceModal } from './components/WorkspaceModal'
 import { createInitialChatList, demoAnswerFor, STARTING_MESSAGES } from './data/demoData'
 import {
   BUTTON_CLASS,
-  MODELS,
   type Branch,
   type Chat,
   type Message,
   type ModelProvider,
+  type Notebook,
   type SelectionPopup,
   type SideThread,
 } from './types/chat'
@@ -26,18 +28,27 @@ export default function App() {
     return window.matchMedia('(prefers-color-scheme: dark)').matches
   })
 
-  // 2. Main chat state
+  // 2. Main chat & notebook state
   const [chats, setChats] = useState<Chat[]>(() => {
     const saved = loadFromStorage<Chat[] | null>('thread-chats', null)
     if (Array.isArray(saved) && saved.length > 0) return saved
     const legacyMessages = loadFromStorage<Message[]>('thread-messages', STARTING_MESSAGES)
     return createInitialChatList(legacyMessages)
   })
-  const [activeChatId, setActiveChatId] = useState<string>(() =>
-    loadFromStorage<string>('thread-active-chat', 'chat-1'),
+  const [notebooks, setNotebooks] = useState<Notebook[]>(() =>
+    loadFromStorage<Notebook[]>('thread-notebooks', []),
   )
-  const activeChat = chats.find(c => c.id === activeChatId) ?? chats[0]
-  const messages = activeChat.messages
+  const [activeChatId, setActiveChatId] = useState<string | null>(() =>
+    loadFromStorage<string | null>('thread-active-chat', null),
+  )
+  const [activeNotebookId, setActiveNotebookId] = useState<string | null>(() =>
+    loadFromStorage<string | null>('thread-active-notebook', null),
+  )
+  const activeChat = activeChatId ? chats.find(c => c.id === activeChatId) ?? null : null
+  const activeNotebook = activeNotebookId
+    ? notebooks.find(n => n.id === activeNotebookId) ?? null
+    : null
+  const messages = activeChat?.messages ?? []
   const [model, setModel] = useState<ModelProvider>('ChatGPT')
   const [modelOpen, setModelOpen] = useState(false)
   const [input, setInput] = useState('')
@@ -69,15 +80,18 @@ export default function App() {
   const [branchStorageError] = useState(isStorageBlocked)
   const [sideInput, setSideInput] = useState('')
 
-  // 5. Account modal, focus mode, live timestamps, copy feedback, and banner notice
+  // 5. Account modal, focus mode, live timestamps, scroll button, copy feedback, and notice
   const [account, setAccount] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [focusComposerOpen, setFocusComposerOpen] = useState(false)
+  const [showScrollDown, setShowScrollDown] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
 
   // Refs let us focus inputs or scroll elements directly when needed
+  const chatScrollRef = useRef<HTMLDivElement>(null)
+  const startPageRef = useRef<HTMLDivElement>(null)
   const sideCompose = useRef<HTMLTextAreaElement>(null)
   const sideEnd = useRef<HTMLDivElement>(null)
   const branchTrigger = useRef<HTMLElement | null>(null)
@@ -99,8 +113,16 @@ export default function App() {
   }, [chats])
 
   useEffect(() => {
-    saveToStorage('thread-active-chat', activeChat.id)
-  }, [activeChat.id])
+    saveToStorage('thread-notebooks', notebooks)
+  }, [notebooks])
+
+  useEffect(() => {
+    saveToStorage('thread-active-chat', activeChat?.id ?? null)
+  }, [activeChat?.id])
+
+  useEffect(() => {
+    saveToStorage('thread-active-notebook', activeNotebook?.id ?? null)
+  }, [activeNotebook?.id])
 
   useEffect(() => {
     saveToStorage('thread-saved-branches', savedThreads)
@@ -216,10 +238,35 @@ export default function App() {
         if (focusComposerOpen) setFocusComposerOpen(false)
         else exitFocusMode()
       }
+      const tag = (document.activeElement as HTMLElement | null)?.tagName
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA'
+      if (((e.metaKey || e.ctrlKey) && e.key === 'ArrowDown') || (e.key === 'End' && !isTyping)) {
+        e.preventDefault()
+        scrollToBottom()
+      }
     }
     window.addEventListener('keydown', onShortcut)
     return () => window.removeEventListener('keydown', onShortcut)
   })
+
+  // Recheck whether the scroll-to-bottom arrow should show when switching chats or adding messages
+  useEffect(() => {
+    const id = requestAnimationFrame(updateScrollDownButton)
+    return () => cancelAnimationFrame(id)
+  }, [activeChat?.id, messages.length])
+
+  function updateScrollDownButton() {
+    const el = chatScrollRef.current
+    if (!el) return
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowScrollDown(distanceFromBottom > 120)
+  }
+
+  function scrollToBottom() {
+    const el = chatScrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }
 
   function enterFocusMode() {
     setFocusMode(true)
@@ -242,6 +289,7 @@ export default function App() {
   }
 
   function updateActiveChatMessages(updater: (prev: Message[]) => Message[]) {
+    if (!activeChat) return
     setChats(prev =>
       prev.map(chat =>
         chat.id === activeChat.id ? { ...chat, messages: updater(chat.messages) } : chat,
@@ -262,25 +310,51 @@ export default function App() {
         createdAt: timestamp,
       },
     ]
-    setChats(prev =>
-      prev.map(chat => {
-        if (chat.id !== activeChat.id) return chat
-        const shouldAutoTitle =
-          chat.messages.length === 0 && chat.title.startsWith('Untitled conversation')
-        const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
-        return {
-          ...chat,
-          title: shouldAutoTitle ? autoTitle : chat.title,
-          messages: [...chat.messages, ...newMessages],
-        }
-      }),
-    )
+
+    if (!activeChat) {
+      const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
+      const created: Chat = {
+        id: `chat-${timestamp}`,
+        title: autoTitle,
+        pinned: false,
+        notebookId: activeNotebook?.id,
+        messages: newMessages,
+      }
+      setChats(prev => [created, ...prev])
+      setActiveChatId(created.id)
+    } else {
+      setChats(prev =>
+        prev.map(chat => {
+          if (chat.id !== activeChat.id) return chat
+          const shouldAutoTitle =
+            chat.messages.length === 0 && chat.title.startsWith('Untitled conversation')
+          const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
+          return {
+            ...chat,
+            title: shouldAutoTitle ? autoTitle : chat.title,
+            messages: [...chat.messages, ...newMessages],
+          }
+        }),
+      )
+    }
+
     setInput('')
     if (compose.current) compose.current.style.height = 'auto'
-    setTimeout(
-      () => document.getElementById('conversation-end')?.scrollIntoView({ behavior: 'smooth' }),
-      50,
-    )
+    setTimeout(scrollToBottom, 50)
+  }
+
+  function goHome() {
+    setSideThread(null)
+    setSideInput('')
+    setBranchTarget(null)
+    setSelection(null)
+    setBranchInput('')
+    setActiveChatId(null)
+    setActiveNotebookId(null)
+    setSidebar(false)
+    setSearch('')
+    setSearchOpen(false)
+    setTimeout(() => compose.current?.focus(), 0)
   }
 
   function newChat() {
@@ -289,21 +363,13 @@ export default function App() {
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
-    const title = `Untitled conversation ${chats.filter(c => c.title.startsWith('Untitled')).length + 1}`
-    const created: Chat = {
-      id: `chat-${Date.now()}`,
-      title,
-      pinned: false,
-      messages: [],
-    }
-    setChats(prev => [created, ...prev])
-    setActiveChatId(created.id)
+    setActiveChatId(null)
     setSidebar(false)
-    compose.current?.focus()
+    setTimeout(() => compose.current?.focus(), 0)
   }
 
   function openChat(chatId: string) {
-    if (chatId === activeChat.id) return
+    if (chatId === activeChat?.id) return
     setSideThread(null)
     setSideInput('')
     setBranchTarget(null)
@@ -350,30 +416,67 @@ export default function App() {
 
     if (
       sideThread &&
-      (sideThread.chatId === chatId || (!sideThread.chatId && target && sideThread.chat === target.title))
+      (sideThread.chatId === chatId ||
+        (!sideThread.chatId && target && sideThread.chat === target.title))
     ) {
       setSideThread(null)
       setSideInput('')
     }
 
-    if (remaining.length === 0) {
-      const fresh: Chat = {
-        id: `chat-${Date.now()}`,
-        title: 'Untitled conversation 1',
-        pinned: false,
-        messages: [],
-      }
-      setChats([fresh])
-      setActiveChatId(fresh.id)
-      return
-    }
-
     setChats(remaining)
-    if (activeChat.id === chatId) {
-      setActiveChatId(remaining[0].id)
+    if (activeChat?.id === chatId) {
+      setActiveChatId(null)
       setBranchTarget(null)
       setSelection(null)
       setBranchInput('')
+    }
+  }
+
+  function assignChatNotebook(chatId: string, notebookId?: string) {
+    setChats(prev =>
+      prev.map(chat => (chat.id === chatId ? { ...chat, notebookId } : chat)),
+    )
+  }
+
+  function openNotebook(notebookId: string) {
+    setSideThread(null)
+    setSideInput('')
+    setBranchTarget(null)
+    setSelection(null)
+    setBranchInput('')
+    setActiveChatId(null)
+    setActiveNotebookId(notebookId)
+    setSidebar(false)
+    setTimeout(() => compose.current?.focus(), 0)
+  }
+
+  function createNotebook(name: string) {
+    const created: Notebook = {
+      id: `nb-${Date.now()}`,
+      name,
+      notes: '',
+    }
+    setNotebooks(prev => [...prev, created])
+    openNotebook(created.id)
+  }
+
+  function renameNotebook(notebookId: string, name: string) {
+    setNotebooks(prev => prev.map(nb => (nb.id === notebookId ? { ...nb, name } : nb)))
+  }
+
+  function updateNotebookNotes(notebookId: string, notes: string) {
+    setNotebooks(prev => prev.map(nb => (nb.id === notebookId ? { ...nb, notes } : nb)))
+  }
+
+  function deleteNotebook(notebookId: string) {
+    setNotebooks(prev => prev.filter(nb => nb.id !== notebookId))
+    setChats(prev =>
+      prev.map(chat =>
+        chat.notebookId === notebookId ? { ...chat, notebookId: undefined } : chat,
+      ),
+    )
+    if (activeNotebookId === notebookId) {
+      setActiveNotebookId(null)
     }
   }
 
@@ -434,6 +537,7 @@ export default function App() {
     message: Message,
     options?: { quote?: string; paragraph?: number },
   ) {
+    if (!activeChat) return
     branchTrigger.current = document.activeElement as HTMLElement
     setSelection(null)
     setBranchTarget(null)
@@ -540,7 +644,9 @@ export default function App() {
           open={sidebar}
           desktopOpen={desktopSidebar}
           chats={chats}
-          activeChatId={activeChat.id}
+          notebooks={notebooks}
+          activeChatId={activeChat?.id ?? null}
+          activeNotebookId={activeNotebook?.id ?? null}
           savedThreads={savedThreads}
           activeSideThreadId={sideThread?.id ?? null}
           branchStorageError={branchStorageError}
@@ -548,7 +654,7 @@ export default function App() {
           themeToggle={themeToggle}
           onClose={() => setSidebar(false)}
           onHideDesktop={() => setDesktopSidebar(false)}
-          onGoHome={() => openChat(chats[0].id)}
+          onGoHome={goHome}
           onNewChat={newChat}
           onOpenSearch={() => {
             setSearchOpen(true)
@@ -559,6 +665,11 @@ export default function App() {
           onTogglePinChat={togglePinChat}
           onRenameChat={renameChat}
           onDeleteChat={deleteChat}
+          onAssignChatNotebook={assignChatNotebook}
+          onOpenNotebook={openNotebook}
+          onCreateNotebook={createNotebook}
+          onRenameNotebook={renameNotebook}
+          onDeleteNotebook={deleteNotebook}
           onReopenSideThread={reopenSideThread}
           onOpenAccount={() => setAccount(true)}
         />
@@ -610,139 +721,216 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto px-5 md:px-10">
-          <div className="mx-auto max-w-[760px] pb-20 pt-8">
-            {messages.length === 0 && (
-              <div className="py-20 text-center">
-                <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#e6eddf]">
-                  <Icon name="branch" className="h-7 w-7" />
+        {!activeChat ? (
+          <div
+            ref={startPageRef}
+            className="relative flex flex-1 flex-col items-center justify-center overflow-y-auto px-5 pb-14"
+          >
+            <InteractiveDots containerRef={startPageRef} darkMode={darkMode} />
+
+            <div className="relative z-10 w-full max-w-[680px]">
+              {activeNotebook && (
+                <div className="mb-2.5 flex items-center justify-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  <Icon name="book" className="h-3.5 w-3.5" />
+                  <span>{activeNotebook.name}</span>
+                </div>
+              )}
+              <h1 className="mb-6 text-center text-2xl font-medium tracking-tight sm:text-3xl">
+                A small thought.
+                <span className="block font-serif font-normal italic text-[rgb(51,72,172)] dark:text-[rgb(166,183,255)]">
+                  Endless directions.
                 </span>
-                <h2 className="mt-5 text-3xl font-medium tracking-tight">
-                  A little space to think.
-                </h2>
-                <p className="mt-3 text-sm text-[#65705e]">
-                  Start a conversation. Follow your curiosity.
-                </p>
-              </div>
-            )}
+              </h1>
 
-            {messages.map(message => (
-              <MessageItem
-                key={message.id}
-                message={message}
+              <ChatComposer
+                input={input}
                 model={model}
-                search={search}
-                now={now}
-                copiedId={copiedId}
-                selection={selection}
-                branchTarget={branchTarget}
-                branchInput={branchInput}
-                sideThreadsForMessage={savedThreads.filter(
-                  thread =>
-                    (thread.chatId
-                      ? thread.chatId === activeChat.id
-                      : thread.chat === activeChat.title) && thread.sourceId === message.id,
-                )}
-                onCaptureSelection={captureSelection}
-                onToggleBranch={toggleBranch}
-                onBranchInputChange={setBranchInput}
-                onAddBranch={addBranch}
-                onCancelBranch={() => {
-                  setBranchTarget(null)
-                  setSelection(null)
-                  setBranchInput('')
+                modelOpen={modelOpen}
+                placeholder={
+                  activeNotebook
+                    ? `Ask inside ${activeNotebook.name}...`
+                    : 'An idea, a question, a what if...'
+                }
+                composeRef={compose}
+                modelPickerRef={modelPickerRef}
+                leftIcon={focusMode ? 'collapse' : 'expand'}
+                leftLabel={focusMode ? 'Exit focus mode' : 'Enter focus mode'}
+                leftTitle={
+                  focusMode ? 'Exit focus mode (Esc)' : 'Focus mode (Ctrl+Shift+F)'
+                }
+                onLeftClick={focusMode ? exitFocusMode : enterFocusMode}
+                onInputChange={setInput}
+                onSend={send}
+                onToggleModelOpen={() => setModelOpen(prev => !prev)}
+                onSelectModel={m => {
+                  setModel(m)
+                  setModelOpen(false)
                 }}
-                onCopyMessage={copyMessage}
-                onOpenSideThread={openSideThread}
-                onReopenSideThread={reopenSideThread}
               />
-            ))}
-            <div id="conversation-end" />
-          </div>
-        </div>
 
-        {(!focusMode || focusComposerOpen) && (
-          <footer className="shrink-0 bg-[#fbfcfa] px-5 pb-4 pt-2 md:px-10">
-            <div className="mx-auto max-w-[760px]">
-              <div className="flex items-center gap-2 rounded-[28px] border border-[#d9dfd1] bg-white px-2.5 py-1.5 shadow-[0_3px_16px_0_#344b3010]">
-                <button
-                  type="button"
-                  onClick={focusMode ? () => setFocusComposerOpen(false) : enterFocusMode}
-                  aria-label={focusMode ? 'Hide chat bar' : 'Enter focus mode'}
-                  title={focusMode ? 'Hide chat bar (Esc)' : 'Focus mode (Ctrl+Shift+F)'}
-                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#5c6854] transition-colors hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                >
-                  <Icon name={focusMode ? 'close' : 'expand'} className="h-4 w-4" />
-                </button>
+              <p className="mt-3 text-center text-[10px] font-medium tracking-[0.22em] text-zinc-400 dark:text-zinc-500">
+                ONE THOUGHT CAN GO ANYWHERE
+              </p>
 
-                <textarea
-                  ref={compose}
-                  aria-label="Message"
-                  placeholder="Ask Panda..."
-                  rows={1}
-                  value={input}
-                  onChange={e => {
-                    setInput(e.target.value)
-                    e.target.style.height = 'auto'
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`
-                  }}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault()
-                      send()
-                    }
-                  }}
-                  className="max-h-32 min-w-0 flex-1 resize-none py-1.5 text-sm leading-5 outline-none placeholder:text-[#77806f]"
-                />
-
-                <div ref={modelPickerRef} className="relative shrink-0">
+              {notebooks.length > 0 && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
                   <button
                     type="button"
-                    aria-expanded={modelOpen}
-                    onClick={() => setModelOpen(!modelOpen)}
-                    className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                    onClick={() => setActiveNotebookId(null)}
+                    aria-pressed={!activeNotebook}
+                    className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                      !activeNotebook
+                        ? 'text-zinc-900 dark:text-zinc-100'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
                   >
-                    <span>{model}</span>
-                    <Icon name="chevron" className="h-3 w-3 rotate-90" />
+                    Chat
                   </button>
-                  {modelOpen && (
-                    <div className="absolute bottom-12 right-0 z-20 w-52 rounded-xl border border-[#dbe3d3] bg-white p-2 shadow-lg">
-                      <p className="px-3 py-2 text-xs text-[#68745c]">
-                        Choose your thinking partner
+                  {notebooks.map(nb => (
+                    <button
+                      key={nb.id}
+                      type="button"
+                      onClick={() => setActiveNotebookId(nb.id)}
+                      aria-pressed={activeNotebook?.id === nb.id}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                        activeNotebook?.id === nb.id
+                          ? 'text-zinc-900 dark:text-zinc-100'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      <Icon name="book" className="h-3 w-3" />
+                      {nb.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {activeNotebook && (
+                <div className="mt-8 space-y-4">
+                  <details className="rounded-xl border border-black/10 p-3 dark:border-white/10">
+                    <summary className="cursor-pointer text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      Notebook instructions & notes
+                    </summary>
+                    <textarea
+                      value={activeNotebook.notes ?? ''}
+                      onChange={e => updateNotebookNotes(activeNotebook.id, e.target.value)}
+                      placeholder="Add project context, goals, or rules for chats in this notebook..."
+                      rows={3}
+                      className="mt-2 w-full resize-none bg-transparent text-sm leading-5 outline-none"
+                    />
+                  </details>
+
+                  {chats.some(c => c.notebookId === activeNotebook.id) && (
+                    <div>
+                      <p className="mb-2 px-1 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
+                        CHATS IN THIS NOTEBOOK
                       </p>
-                      {MODELS.map(m => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => {
-                            setModel(m)
-                            setModelOpen(false)
-                          }}
-                          className={`${BUTTON_CLASS} flex w-full items-center justify-between px-3 text-sm hover:bg-[#edf3e6]`}
-                        >
-                          {m}
-                          {model === m && <Icon name="check" />}
-                        </button>
-                      ))}
+                      <div className="space-y-1">
+                        {chats
+                          .filter(c => c.notebookId === activeNotebook.id)
+                          .map(chat => (
+                            <button
+                              key={chat.id}
+                              type="button"
+                              onClick={() => openChat(chat.id)}
+                              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-zinc-700 transition-colors dark:text-zinc-300"
+                            >
+                              <span className="truncate font-medium">{chat.title}</span>
+                              <span className="ml-3 shrink-0 text-xs text-zinc-400 dark:text-zinc-500">
+                                {chat.messages.length} msgs
+                              </span>
+                            </button>
+                          ))}
+                      </div>
                     </div>
                   )}
                 </div>
-
-                <button
-                  type="button"
-                  onClick={send}
-                  disabled={!input.trim()}
-                  aria-label="Send message"
-                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#34583d] text-white transition-colors hover:bg-[#25432d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:bg-[#dce6d3] disabled:text-[#526845]"
-                >
-                  <Icon name="arrow" className="h-4 w-4" />
-                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div
+              ref={chatScrollRef}
+              onScroll={updateScrollDownButton}
+              className="flex-1 overflow-y-auto px-5 md:px-10"
+            >
+              <div className="mx-auto max-w-[760px] pb-20 pt-8">
+                {messages.map(message => (
+                  <MessageItem
+                    key={message.id}
+                    message={message}
+                    model={model}
+                    search={search}
+                    now={now}
+                    copiedId={copiedId}
+                    selection={selection}
+                    branchTarget={branchTarget}
+                    branchInput={branchInput}
+                    sideThreadsForMessage={savedThreads.filter(
+                      thread =>
+                        (thread.chatId
+                          ? thread.chatId === activeChat.id
+                          : thread.chat === activeChat.title) && thread.sourceId === message.id,
+                    )}
+                    onCaptureSelection={captureSelection}
+                    onToggleBranch={toggleBranch}
+                    onBranchInputChange={setBranchInput}
+                    onAddBranch={addBranch}
+                    onCancelBranch={() => {
+                      setBranchTarget(null)
+                      setSelection(null)
+                      setBranchInput('')
+                    }}
+                    onCopyMessage={copyMessage}
+                    onOpenSideThread={openSideThread}
+                    onReopenSideThread={reopenSideThread}
+                  />
+                ))}
+                <div id="conversation-end" />
               </div>
             </div>
-          </footer>
+
+            {showScrollDown && (
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                aria-label="Scroll to latest message"
+                title="Jump to bottom (Ctrl+Down)"
+                className="absolute bottom-20 left-1/2 z-20 flex h-9 w-9 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[#d9dfd1] bg-white shadow-md transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              >
+                <Icon name="arrow" className="h-4 w-4 rotate-180" />
+              </button>
+            )}
+
+            {(!focusMode || focusComposerOpen) && (
+              <footer className="shrink-0 bg-[#fbfcfa] px-5 pb-4 pt-2 md:px-10">
+                <div className="mx-auto max-w-[760px]">
+                  <ChatComposer
+                    input={input}
+                    model={model}
+                    modelOpen={modelOpen}
+                    composeRef={compose}
+                    modelPickerRef={modelPickerRef}
+                    leftIcon={focusMode ? 'close' : 'expand'}
+                    leftLabel={focusMode ? 'Hide chat bar' : 'Enter focus mode'}
+                    leftTitle={focusMode ? 'Hide chat bar (Esc)' : 'Focus mode (Ctrl+Shift+F)'}
+                    onLeftClick={focusMode ? () => setFocusComposerOpen(false) : enterFocusMode}
+                    onInputChange={setInput}
+                    onSend={send}
+                    onToggleModelOpen={() => setModelOpen(prev => !prev)}
+                    onSelectModel={m => {
+                      setModel(m)
+                      setModelOpen(false)
+                    }}
+                  />
+                </div>
+              </footer>
+            )}
+          </>
         )}
 
-        {focusMode && !focusComposerOpen && (
+        {activeChat && focusMode && !focusComposerOpen && (
           <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[#d4dfd0] bg-white/95 p-1 shadow-lg backdrop-blur-sm">
             <button
               type="button"

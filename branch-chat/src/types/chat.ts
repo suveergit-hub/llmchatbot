@@ -23,10 +23,17 @@ export interface Message {
   branches?: Branch[]
 }
 
+export interface Notebook {
+  id: string
+  name: string
+  notes?: string
+}
+
 export interface Chat {
   id: string
   title: string
   pinned: boolean
+  notebookId?: string
   messages: Message[]
 }
 
