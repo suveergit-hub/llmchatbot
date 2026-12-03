@@ -84,6 +84,8 @@ export default function App() {
   const [account, setAccount] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [focusComposerOpen, setFocusComposerOpen] = useState(false)
+  const [sidePanelOpen, setSidePanelOpen] = useState(true)
+  const [sideMaximized, setSideMaximized] = useState(false)
   const [showScrollDown, setShowScrollDown] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [copiedId, setCopiedId] = useState<number | null>(null)
@@ -238,9 +240,15 @@ export default function App() {
         if (focusMode) exitFocusMode()
         else enterFocusMode()
       }
-      if (e.key === 'Escape' && focusMode && !account && !selection && !branchTarget) {
-        if (focusComposerOpen) setFocusComposerOpen(false)
-        else exitFocusMode()
+      if (e.key === 'Escape' && !account && !selection && !branchTarget) {
+        if (sideThread && sidePanelOpen && sideMaximized) {
+          setSideMaximized(false)
+          return
+        }
+        if (focusMode) {
+          if (focusComposerOpen) setFocusComposerOpen(false)
+          else exitFocusMode()
+        }
       }
       const tag = (document.activeElement as HTMLElement | null)?.tagName
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA'
@@ -290,6 +298,13 @@ export default function App() {
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {})
     }
+  }
+
+  function clearSideThreadState() {
+    setSideThread(null)
+    setSideInput('')
+    setSidePanelOpen(true)
+    setSideMaximized(false)
   }
 
   function updateActiveChatMessages(updater: (prev: Message[]) => Message[]) {
@@ -348,8 +363,7 @@ export default function App() {
   }
 
   function goHome() {
-    setSideThread(null)
-    setSideInput('')
+    clearSideThreadState()
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
@@ -362,8 +376,7 @@ export default function App() {
   }
 
   function newChat() {
-    setSideThread(null)
-    setSideInput('')
+    clearSideThreadState()
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
@@ -373,8 +386,7 @@ export default function App() {
   }
 
   function openChat(chatId: string, highlightQuery?: string) {
-    setSideThread(null)
-    setSideInput('')
+    clearSideThreadState()
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
@@ -428,8 +440,7 @@ export default function App() {
       (sideThread.chatId === chatId ||
         (!sideThread.chatId && target && sideThread.chat === target.title))
     ) {
-      setSideThread(null)
-      setSideInput('')
+      clearSideThreadState()
     }
 
     setChats(remaining)
@@ -448,8 +459,7 @@ export default function App() {
   }
 
   function openNotebook(notebookId: string) {
-    setSideThread(null)
-    setSideInput('')
+    clearSideThreadState()
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
@@ -611,6 +621,8 @@ export default function App() {
       includeMainContext: true,
       messages: [],
     })
+    setSidePanelOpen(true)
+    setSideMaximized(false)
     setSideInput('')
   }
 
@@ -636,8 +648,7 @@ export default function App() {
   function deleteSideThread(threadId: number) {
     setSavedThreads(prev => prev.filter(thread => thread.id !== threadId))
     if (sideThread?.id === threadId) {
-      setSideThread(null)
-      setSideInput('')
+      clearSideThreadState()
     }
   }
 
@@ -647,12 +658,13 @@ export default function App() {
     setBranchTarget(null)
     setSidebar(false)
     setSideThread(thread)
+    setSidePanelOpen(true)
+    setSideMaximized(false)
     setSideInput('')
   }
 
   function closeSideThread() {
-    setSideThread(null)
-    setSideInput('')
+    clearSideThreadState()
     requestAnimationFrame(() => branchTrigger.current?.focus())
   }
 
@@ -752,7 +764,11 @@ export default function App() {
         />
       )}
 
-      <main className={`relative min-w-0 flex-1 flex-col ${sideThread ? 'hidden md:flex' : 'flex'}`}>
+      <main
+        className={`relative min-w-0 flex-1 flex-col ${
+          sideThread && sidePanelOpen ? (sideMaximized ? 'hidden' : 'hidden md:flex') : 'flex'
+        }`}
+      >
         {!focusMode && (
           <button
             type="button"
@@ -767,6 +783,20 @@ export default function App() {
             } absolute left-4 top-4 z-10 flex items-center justify-center px-2.5`}
           >
             <Icon name="panel" />
+          </button>
+        )}
+
+        {!focusMode && sideThread && !sidePanelOpen && (
+          <button
+            type="button"
+            aria-label="Show branch panel"
+            title="Show branch panel"
+            onClick={() => setSidePanelOpen(true)}
+            className={`${BUTTON_CLASS} absolute right-4 ${
+              searchOpen && activeChat ? 'top-14' : 'top-4'
+            } z-10 flex items-center justify-center px-2.5`}
+          >
+            <Icon name="panel" className="rotate-180" />
           </button>
         )}
 
@@ -1070,13 +1100,14 @@ export default function App() {
         )}
       </main>
 
-      {sideThread && (
+      {sideThread && sidePanelOpen && (
         <SideThreadPanel
           sideThread={sideThread}
           model={model}
           sideInput={sideInput}
           now={now}
           branchStorageError={branchStorageError}
+          maximized={sideMaximized}
           composeRef={sideCompose}
           endRef={sideEnd}
           themeToggle={themeToggle}
@@ -1084,6 +1115,11 @@ export default function App() {
           onSend={sendSideMessage}
           onChangeModel={changeSideThreadModel}
           onToggleContext={toggleSideThreadContext}
+          onToggleMaximize={() => setSideMaximized(prev => !prev)}
+          onHide={() => {
+            setSidePanelOpen(false)
+            setSideMaximized(false)
+          }}
           onDeleteThread={deleteSideThread}
           onClose={closeSideThread}
         />
