@@ -24,6 +24,17 @@ export function saveToStorage(key: string, value: unknown): void {
 }
 
 /**
+ * Safely removes a key from browser localStorage.
+ */
+export function removeFromStorage(key: string): void {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* Ignore errors in private browsing or when storage is unavailable. */
+  }
+}
+
+/**
  * Checks once whether browser localStorage is available.
  */
 export function isStorageBlocked(): boolean {

@@ -116,6 +116,13 @@ export function SideThreadPanel({
     }
   }, [modelMenuOpen])
 
+  useEffect(() => {
+    const el = composeRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`
+  }, [composeRef, sideInput])
+
   return (
     <aside
       aria-label="Branch conversation"
@@ -123,7 +130,7 @@ export function SideThreadPanel({
       className={`relative flex min-w-0 flex-1 flex-col bg-indigo-50/40 dark:bg-[rgba(255,255,255,0.03)] ${
         maximized
           ? ''
-          : 'border-l border-indigo-700/20 dark:border-[rgba(166,183,255,0.28)] md:w-[var(--side-panel-width)] md:flex-none'
+          : 'border-l border-indigo-700/20 dark:border-[rgba(166,183,255,0.28)] md:w-[var(--side-panel-width)] md:max-w-[70%] md:flex-none'
       }`}
       onKeyDown={e => {
         if (e.key === 'Escape' && !modelMenuOpen) {

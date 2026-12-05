@@ -6,7 +6,7 @@ import { MessageItem } from './components/MessageItem'
 import { Sidebar } from './components/Sidebar'
 import { SideThreadPanel } from './components/SideThreadPanel'
 import { WorkspaceModal } from './components/WorkspaceModal'
-import { createInitialChatList, demoAnswerFor, STARTING_MESSAGES } from './data/demoData'
+import { demoAnswerFor } from './data/demoData'
 import {
   BUTTON_CLASS,
   type Branch,
@@ -17,8 +17,11 @@ import {
   type SelectionPopup,
   type SideThread,
 } from './types/chat'
-import { isStorageBlocked, loadFromStorage, saveToStorage } from './utils/storage'
+import { api } from './utils/api'
+import { isStorageBlocked, loadFromStorage, removeFromStorage, saveToStorage } from './utils/storage'
 import { DARK_THEME_CLASSES, LIGHT_THEME_CLASSES } from './utils/theme'
+
+const createTimestamp = () => Date.now()
 
 export default function App() {
   // 1. Theme state (dark or light mode)
@@ -28,16 +31,9 @@ export default function App() {
     return window.matchMedia('(prefers-color-scheme: dark)').matches
   })
 
-  // 2. Main chat & notebook state
-  const [chats, setChats] = useState<Chat[]>(() => {
-    const saved = loadFromStorage<Chat[] | null>('thread-chats', null)
-    if (Array.isArray(saved) && saved.length > 0) return saved
-    const legacyMessages = loadFromStorage<Message[]>('thread-messages', STARTING_MESSAGES)
-    return createInitialChatList(legacyMessages)
-  })
-  const [notebooks, setNotebooks] = useState<Notebook[]>(() =>
-    loadFromStorage<Notebook[]>('thread-notebooks', []),
-  )
+  // 2. Main chat & notebook state (loaded from SQLite on boot)
+  const [chats, setChats] = useState<Chat[]>([])
+  const [notebooks, setNotebooks] = useState<Notebook[]>([])
   const [activeChatId, setActiveChatId] = useState<string | null>(() =>
     loadFromStorage<string | null>('thread-active-chat', null),
   )
@@ -64,19 +60,7 @@ export default function App() {
   const [branchInput, setBranchInput] = useState('')
   const [selection, setSelection] = useState<SelectionPopup | null>(null)
   const [sideThread, setSideThread] = useState<SideThread | null>(null)
-  const [savedThreads, setSavedThreads] = useState<SideThread[]>(() => {
-    const stored = loadFromStorage<SideThread[]>('thread-saved-branches', [])
-    return Array.isArray(stored)
-      ? stored.filter(
-          t =>
-            t &&
-            typeof t.id === 'number' &&
-            typeof t.chat === 'string' &&
-            typeof t.quote === 'string' &&
-            Array.isArray(t.messages),
-        )
-      : []
-  })
+  const [savedThreads, setSavedThreads] = useState<SideThread[]>([])
   const [branchStorageError] = useState(isStorageBlocked)
   const [sideInput, setSideInput] = useState('')
 
@@ -102,21 +86,75 @@ export default function App() {
   const dialog = useRef<HTMLDivElement>(null)
   const accountButton = useRef<HTMLButtonElement>(null)
   const compose = useRef<HTMLTextAreaElement>(null)
+  const notesSaveTimers = useRef<Map<string, number>>(new Map())
 
-  // Save theme, chats, active chat ID, and saved branches whenever they change
+  function syncDb(promise: Promise<unknown>) {
+    promise.catch(err => {
+      console.error('Database sync failed:', err)
+      setNotice('Could not save to SQLite — make sure npm run dev is running.')
+    })
+  }
+
+  // Save theme and last active view preferences in browser storage
   useEffect(() => {
     document.title = 'Arbor'
     document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light'
     saveToStorage('thread-theme', darkMode ? 'dark' : 'light')
   }, [darkMode])
 
+  // Load notebooks, chats, and saved side threads from SQLite on boot
   useEffect(() => {
-    saveToStorage('thread-chats', chats)
-  }, [chats])
+    let cancelled = false
 
-  useEffect(() => {
-    saveToStorage('thread-notebooks', notebooks)
-  }, [notebooks])
+    async function loadWorkspace() {
+      try {
+        let workspace = await api.getWorkspace()
+
+        const isDbEmpty =
+          workspace.chats.length === 0 &&
+          workspace.notebooks.length === 0 &&
+          workspace.savedThreads.length === 0
+
+        if (isDbEmpty) {
+          const localChats = loadFromStorage<Chat[]>('thread-chats', [])
+          const localNotebooks = loadFromStorage<Notebook[]>('thread-notebooks', [])
+          const localThreads = loadFromStorage<SideThread[]>('thread-saved-branches', [])
+
+          if (localChats.length > 0 || localNotebooks.length > 0 || localThreads.length > 0) {
+            const result = await api.seedWorkspace({
+              notebooks: localNotebooks,
+              chats: localChats,
+              savedThreads: localThreads,
+            })
+            workspace = result.workspace
+            removeFromStorage('thread-chats')
+            removeFromStorage('thread-notebooks')
+            removeFromStorage('thread-saved-branches')
+          }
+        }
+
+        if (cancelled) return
+        setNotebooks(workspace.notebooks)
+        setChats(workspace.chats)
+        setSavedThreads(workspace.savedThreads)
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Failed to load workspace:', err)
+          setNotice('Could not reach SQLite backend — make sure npm run dev is running.')
+        }
+      }
+    }
+
+    const timers = notesSaveTimers.current
+    loadWorkspace()
+    return () => {
+      cancelled = true
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer)
+      }
+      timers.clear()
+    }
+  }, [])
 
   useEffect(() => {
     saveToStorage('thread-active-chat', activeChat?.id ?? null)
@@ -125,10 +163,6 @@ export default function App() {
   useEffect(() => {
     saveToStorage('thread-active-notebook', activeNotebook?.id ?? null)
   }, [activeNotebook?.id])
-
-  useEffect(() => {
-    saveToStorage('thread-saved-branches', savedThreads)
-  }, [savedThreads])
 
   useEffect(() => {
     if (!selection || branchTarget) return
@@ -341,20 +375,24 @@ export default function App() {
       }
       setChats(prev => [created, ...prev])
       setActiveChatId(created.id)
+      syncDb(api.createChat(created))
     } else {
+      const shouldAutoTitle =
+        activeChat.messages.length === 0 && activeChat.title.startsWith('Untitled conversation')
+      const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
+      const nextTitle = shouldAutoTitle ? autoTitle : undefined
       setChats(prev =>
-        prev.map(chat => {
-          if (chat.id !== activeChat.id) return chat
-          const shouldAutoTitle =
-            chat.messages.length === 0 && chat.title.startsWith('Untitled conversation')
-          const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
-          return {
-            ...chat,
-            title: shouldAutoTitle ? autoTitle : chat.title,
-            messages: [...chat.messages, ...newMessages],
-          }
-        }),
+        prev.map(chat =>
+          chat.id === activeChat.id
+            ? {
+                ...chat,
+                title: nextTitle ?? chat.title,
+                messages: [...chat.messages, ...newMessages],
+              }
+            : chat,
+        ),
       )
+      syncDb(api.appendChatMessages(activeChat.id, newMessages, nextTitle))
     }
 
     setInput('')
@@ -402,9 +440,13 @@ export default function App() {
   }
 
   function togglePinChat(chatId: string) {
+    const target = chats.find(c => c.id === chatId)
+    if (!target) return
+    const nextPinned = !target.pinned
     setChats(prev =>
-      prev.map(chat => (chat.id === chatId ? { ...chat, pinned: !chat.pinned } : chat)),
+      prev.map(chat => (chat.id === chatId ? { ...chat, pinned: nextPinned } : chat)),
     )
+    syncDb(api.updateChat(chatId, { pinned: nextPinned }))
   }
 
   function renameChat(chatId: string, newTitle: string) {
@@ -422,6 +464,7 @@ export default function App() {
         ? { ...prev, chatId, chat: newTitle }
         : prev,
     )
+    syncDb(api.updateChat(chatId, { title: newTitle }))
   }
 
   function deleteChat(chatId: string) {
@@ -450,12 +493,14 @@ export default function App() {
       setSelection(null)
       setBranchInput('')
     }
+    syncDb(api.deleteChat(chatId))
   }
 
   function assignChatNotebook(chatId: string, notebookId?: string) {
     setChats(prev =>
       prev.map(chat => (chat.id === chatId ? { ...chat, notebookId } : chat)),
     )
+    syncDb(api.updateChat(chatId, { notebookId: notebookId ?? null }))
   }
 
   function openNotebook(notebookId: string) {
@@ -477,17 +522,31 @@ export default function App() {
     }
     setNotebooks(prev => [...prev, created])
     openNotebook(created.id)
+    syncDb(api.createNotebook(created))
   }
 
   function renameNotebook(notebookId: string, name: string) {
     setNotebooks(prev => prev.map(nb => (nb.id === notebookId ? { ...nb, name } : nb)))
+    syncDb(api.updateNotebook(notebookId, { name }))
   }
 
   function updateNotebookNotes(notebookId: string, notes: string) {
     setNotebooks(prev => prev.map(nb => (nb.id === notebookId ? { ...nb, notes } : nb)))
+    const existingTimer = notesSaveTimers.current.get(notebookId)
+    if (existingTimer) window.clearTimeout(existingTimer)
+    const timer = window.setTimeout(() => {
+      notesSaveTimers.current.delete(notebookId)
+      syncDb(api.updateNotebook(notebookId, { notes }))
+    }, 400)
+    notesSaveTimers.current.set(notebookId, timer)
   }
 
   function deleteNotebook(notebookId: string) {
+    const pendingTimer = notesSaveTimers.current.get(notebookId)
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer)
+      notesSaveTimers.current.delete(notebookId)
+    }
     setNotebooks(prev => prev.filter(nb => nb.id !== notebookId))
     setChats(prev =>
       prev.map(chat =>
@@ -497,36 +556,43 @@ export default function App() {
     if (activeNotebookId === notebookId) {
       setActiveNotebookId(null)
     }
+    syncDb(api.deleteNotebook(notebookId))
   }
 
   function addBranch() {
     if (!branchTarget || !branchInput.trim()) return
+    const targetMessageId = branchTarget.id
     const branch: Branch = {
       id: Date.now(),
       quote: branchTarget.quote,
       question: branchInput,
       answer: demoAnswerFor(`${branchInput}\n\nRegarding: “${branchTarget.quote}”`),
       open: true,
-      paragraph: selection?.id === branchTarget.id ? selection.paragraph : undefined,
+      paragraph: selection?.id === targetMessageId ? selection.paragraph : undefined,
       model,
     }
     updateActiveChatMessages(prev =>
       prev.map(m =>
-        m.id === branchTarget.id ? { ...m, branches: [...(m.branches || []), branch] } : m,
+        m.id === targetMessageId ? { ...m, branches: [...(m.branches || []), branch] } : m,
       ),
     )
+    syncDb(api.addBranch(targetMessageId, branch))
     setBranchTarget(null)
     setBranchInput('')
     setSelection(null)
   }
 
   function toggleBranch(branchId: number) {
+    const current = messages.flatMap(m => m.branches ?? []).find(b => b.id === branchId)
+    if (!current) return
+    const nextOpen = !current.open
     updateActiveChatMessages(prev =>
       prev.map(m => ({
         ...m,
-        branches: m.branches?.map(b => (b.id === branchId ? { ...b, open: !b.open } : b)),
+        branches: m.branches?.map(b => (b.id === branchId ? { ...b, open: nextOpen } : b)),
       })),
     )
+    syncDb(api.toggleBranch(branchId, nextOpen))
   }
 
   function deleteBranch(branchId: number) {
@@ -536,47 +602,49 @@ export default function App() {
         branches: m.branches?.filter(b => b.id !== branchId),
       })),
     )
+    syncDb(api.deleteBranch(branchId))
   }
 
   function editAndResendMessage(messageId: number, newText: string) {
-    const timestamp = Date.now()
+    const timestamp = createTimestamp()
+    if (!activeChat) return
+    const idx = messages.findIndex(m => m.id === messageId)
+    if (idx === -1) return
+    const newReply: Message = {
+      id: timestamp + 1,
+      role: 'assistant',
+      text: demoAnswerFor(newText),
+      createdAt: timestamp,
+    }
     updateActiveChatMessages(prev => {
-      const idx = prev.findIndex(m => m.id === messageId)
-      if (idx === -1) return prev
-      const before = prev.slice(0, idx)
-      return [
-        ...before,
-        { ...prev[idx], text: newText, createdAt: timestamp },
-        {
-          id: timestamp + 1,
-          role: 'assistant',
-          text: demoAnswerFor(newText),
-          createdAt: timestamp,
-        },
-      ]
+      const targetIdx = prev.findIndex(m => m.id === messageId)
+      if (targetIdx === -1) return prev
+      const before = prev.slice(0, targetIdx)
+      return [...before, { ...prev[targetIdx], text: newText, createdAt: timestamp }, newReply]
     })
+    syncDb(
+      api.editChatMessage(activeChat.id, messageId, {
+        newText,
+        editedAt: timestamp,
+        newReply,
+      }),
+    )
   }
 
   function regenerateMessage(messageId: number) {
-    const timestamp = Date.now()
-    updateActiveChatMessages(prev => {
-      const idx = prev.findIndex(m => m.id === messageId)
-      if (idx === -1) return prev
-      const prevUserPrompt =
-        prev
-          .slice(0, idx)
-          .reverse()
-          .find(m => m.role === 'user')?.text ?? 'this topic'
-      return prev.map((m, i) =>
-        i === idx
-          ? {
-              ...m,
-              text: demoAnswerFor(`${prevUserPrompt} (${model})`),
-              createdAt: timestamp,
-            }
-          : m,
-      )
-    })
+    const timestamp = createTimestamp()
+    const idx = messages.findIndex(m => m.id === messageId)
+    if (idx === -1) return
+    const prevUserPrompt =
+      messages
+        .slice(0, idx)
+        .reverse()
+        .find(m => m.role === 'user')?.text ?? 'this topic'
+    const nextText = demoAnswerFor(`${prevUserPrompt} (${model})`)
+    updateActiveChatMessages(prev =>
+      prev.map(m => (m.id === messageId ? { ...m, text: nextText, createdAt: timestamp } : m)),
+    )
+    syncDb(api.regenerateMessage(messageId, nextText, timestamp))
   }
 
   function captureSelection(id: number, paragraph: number, element: HTMLElement) {
@@ -634,6 +702,9 @@ export default function App() {
     setSavedThreads(prev =>
       prev.map(thread => (thread.id === updatedThread.id ? updatedThread : thread)),
     )
+    if (savedThreads.some(thread => thread.id === updatedThread.id)) {
+      syncDb(api.updateSideThread(updatedThread.id, { includeMainContext: nextValue }))
+    }
   }
 
   function changeSideThreadModel(nextModel: ModelProvider) {
@@ -643,12 +714,19 @@ export default function App() {
     setSavedThreads(prev =>
       prev.map(thread => (thread.id === updatedThread.id ? updatedThread : thread)),
     )
+    if (savedThreads.some(thread => thread.id === updatedThread.id)) {
+      syncDb(api.updateSideThread(updatedThread.id, { model: nextModel }))
+    }
   }
 
   function deleteSideThread(threadId: number) {
+    const wasSaved = savedThreads.some(thread => thread.id === threadId)
     setSavedThreads(prev => prev.filter(thread => thread.id !== threadId))
     if (sideThread?.id === threadId) {
       clearSideThreadState()
+    }
+    if (wasSaved) {
+      syncDb(api.deleteSideThread(threadId))
     }
   }
 
@@ -672,25 +750,33 @@ export default function App() {
     if (!sideThread || !sideInput.trim()) return
     const text = sideInput.trim()
     const timestamp = Date.now()
+    const newMessages: Message[] = [
+      { id: timestamp, role: 'user', text, createdAt: timestamp },
+      {
+        id: timestamp + 1,
+        role: 'assistant',
+        text: demoAnswerFor(`${text}\n\nRegarding: “${sideThread.quote}”`),
+        createdAt: timestamp,
+      },
+    ]
     const updatedThread: SideThread = {
       ...sideThread,
-      messages: [
-        ...sideThread.messages,
-        { id: timestamp, role: 'user', text, createdAt: timestamp },
-        {
-          id: timestamp + 1,
-          role: 'assistant',
-          text: demoAnswerFor(`${text}\n\nRegarding: “${sideThread.quote}”`),
-          createdAt: timestamp,
-        },
-      ],
+      messages: [...sideThread.messages, ...newMessages],
     }
+    const alreadySaved = savedThreads.some(thread => thread.id === updatedThread.id)
+
     setSideThread(updatedThread)
     setSavedThreads(prev => [
       updatedThread,
       ...prev.filter(thread => thread.id !== updatedThread.id),
     ])
     setSideInput('')
+
+    if (alreadySaved) {
+      syncDb(api.appendSideThreadMessages(updatedThread.id, newMessages))
+    } else {
+      syncDb(api.createSideThread(updatedThread))
+    }
   }
 
   function copyMessage(message: Message) {
