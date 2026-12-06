@@ -52,30 +52,53 @@ interface SideThreadMessageRow {
   created_at: number | null
 }
 
-export function readWorkspace() {
+export function readWorkspace(userId: string) {
   const notebookRows = db
-    .prepare('SELECT id, name, notes FROM notebooks ORDER BY created_at ASC')
-    .all() as unknown as NotebookRow[]
+    .prepare('SELECT id, name, notes FROM notebooks WHERE user_id = ? ORDER BY created_at ASC')
+    .all(userId) as unknown as NotebookRow[]
 
   const chatRows = db
-    .prepare('SELECT id, title, pinned, notebook_id FROM chats ORDER BY updated_at DESC, created_at DESC')
-    .all() as unknown as ChatRow[]
+    .prepare(
+      'SELECT id, title, pinned, notebook_id FROM chats WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC',
+    )
+    .all(userId) as unknown as ChatRow[]
 
   const messageRows = db
-    .prepare('SELECT id, chat_id, role, text, created_at FROM messages ORDER BY chat_id, position ASC, id ASC')
-    .all() as unknown as MessageRow[]
+    .prepare(
+      `SELECT m.id, m.chat_id, m.role, m.text, m.created_at
+       FROM messages m
+       JOIN chats c ON c.id = m.chat_id
+       WHERE c.user_id = ?
+       ORDER BY m.chat_id, m.position ASC, m.id ASC`,
+    )
+    .all(userId) as unknown as MessageRow[]
 
   const branchRows = db
-    .prepare('SELECT id, message_id, quote, question, answer, open, paragraph, model FROM branches ORDER BY message_id, id ASC')
-    .all() as unknown as BranchRow[]
+    .prepare(
+      `SELECT b.id, b.message_id, b.quote, b.question, b.answer, b.open, b.paragraph, b.model
+       FROM branches b
+       JOIN messages m ON m.id = b.message_id
+       JOIN chats c ON c.id = m.chat_id
+       WHERE c.user_id = ?
+       ORDER BY b.message_id, b.id ASC`,
+    )
+    .all(userId) as unknown as BranchRow[]
 
   const sideThreadRows = db
-    .prepare('SELECT id, chat_id, chat_title, source_id, paragraph, quote, model, include_main_context FROM side_threads ORDER BY id DESC')
-    .all() as unknown as SideThreadRow[]
+    .prepare(
+      'SELECT id, chat_id, chat_title, source_id, paragraph, quote, model, include_main_context FROM side_threads WHERE user_id = ? ORDER BY id DESC',
+    )
+    .all(userId) as unknown as SideThreadRow[]
 
   const sideMsgRows = db
-    .prepare('SELECT id, side_thread_id, role, text, created_at FROM side_thread_messages ORDER BY side_thread_id, position ASC, id ASC')
-    .all() as unknown as SideThreadMessageRow[]
+    .prepare(
+      `SELECT sm.id, sm.side_thread_id, sm.role, sm.text, sm.created_at
+       FROM side_thread_messages sm
+       JOIN side_threads st ON st.id = sm.side_thread_id
+       WHERE st.user_id = ?
+       ORDER BY sm.side_thread_id, sm.position ASC, sm.id ASC`,
+    )
+    .all(userId) as unknown as SideThreadMessageRow[]
 
   // 1. Group branches by their parent message_id
   const branchesByMessage = new Map<number, object[]>()
@@ -206,16 +229,26 @@ export interface InputChat {
   messages: InputMessage[]
 }
 
-export function createChatInDb(chat: InputChat) {
-  const now=Date.now()
-  withTransaction(()=>{
-    db.prepare('INSERT INTO chats (id, title, pinned, notebook_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(chat.id, chat.title, chat.pinned ? 1 : 0, chat.notebookId ?? null, now, now)
+export function createChatInDb(userId: string, chat: InputChat) {
+  const now = Date.now()
+  withTransaction(() => {
+    db.prepare(
+      'INSERT INTO chats (id, user_id, title, pinned, notebook_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(chat.id, userId, chat.title, chat.pinned ? 1 : 0, chat.notebookId ?? null, now, now)
     insertMessagesForChat(chat.id, chat.messages)
   })
 }
 
-export function appendChatMessagesInDb(chatId: string, messages: InputMessage[], newTitle?: string) {
-  withTransaction(() => {
+export function appendChatMessagesInDb(
+  userId: string,
+  chatId: string,
+  messages: InputMessage[],
+  newTitle?: string,
+): boolean {
+  return withTransaction(() => {
+    const exists = db.prepare('SELECT 1 FROM chats WHERE id = ? AND user_id = ?').get(chatId, userId)
+    if (!exists) return false
+
     const row = db
       .prepare('SELECT COALESCE(MAX(position), -1) AS maxPos FROM messages WHERE chat_id = ?')
       .get(chatId) as { maxPos: number }
@@ -231,10 +264,12 @@ export function appendChatMessagesInDb(chatId: string, messages: InputMessage[],
     } else {
       db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(Date.now(), chatId)
     }
+    return true
   })
 }
 
 export function editMessageAndResendInDb(
+  userId: string,
   chatId: string,
   messageId: number,
   newText: string,
@@ -243,8 +278,13 @@ export function editMessageAndResendInDb(
 ): boolean {
   return withTransaction(() => {
     const row = db
-      .prepare('SELECT position FROM messages WHERE id = ? AND chat_id = ?')
-      .get(messageId, chatId) as { position: number } | undefined
+      .prepare(
+        `SELECT m.position
+         FROM messages m
+         JOIN chats c ON c.id = m.chat_id
+         WHERE m.id = ? AND m.chat_id = ? AND c.user_id = ?`,
+      )
+      .get(messageId, chatId, userId) as { position: number } | undefined
 
     if (!row) return false
 
@@ -282,13 +322,14 @@ function insertSideThreadMessages(threadId: number, messages: InputMessage[], st
   }
 }
 
-export function createSideThreadInDb(thread: InputSideThread) {
+export function createSideThreadInDb(userId: string, thread: InputSideThread) {
   withTransaction(() => {
     db.prepare(
-      `INSERT INTO side_threads (id, chat_id, chat_title, source_id, paragraph, quote, model, include_main_context)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO side_threads (id, user_id, chat_id, chat_title, source_id, paragraph, quote, model, include_main_context)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       thread.id,
+      userId,
       thread.chatId ?? null,
       thread.chat,
       thread.sourceId,
@@ -302,16 +343,23 @@ export function createSideThreadInDb(thread: InputSideThread) {
   })
 }
 
-export function appendSideThreadMessagesInDb(threadId: number, messages: InputMessage[]): boolean {
+export function appendSideThreadMessagesInDb(
+  userId: string,
+  threadId: number,
+  messages: InputMessage[],
+): boolean {
   return withTransaction(() => {
-    const exists = db.prepare('SELECT 1 FROM side_threads WHERE id = ?').get(threadId)
+    const exists = db
+      .prepare('SELECT 1 FROM side_threads WHERE id = ? AND user_id = ?')
+      .get(threadId, userId)
     if (!exists) return false
 
     const row = db
-      .prepare('SELECT COALESCE(MAX(position), -1) AS maxPos FROM side_thread_messages WHERE side_thread_id = ?')
+      .prepare(
+        'SELECT COALESCE(MAX(position), -1) AS maxPos FROM side_thread_messages WHERE side_thread_id = ?',
+      )
       .get(threadId) as { maxPos: number }
 
-    
     insertSideThreadMessages(threadId, messages, row.maxPos + 1)
     return true
   })
@@ -323,46 +371,54 @@ export interface InputNotebook {
   notes?: string
 }
 
-export function seedWorkspaceIfEmpty(data: {
-  notebooks?: InputNotebook[]
-  chats?: InputChat[]
-  savedThreads?: InputSideThread[]
-}) {
+export function seedWorkspaceIfEmpty(
+  userId: string,
+  data: {
+    notebooks?: InputNotebook[]
+    chats?: InputChat[]
+    savedThreads?: InputSideThread[]
+  },
+) {
   return withTransaction(() => {
     const existingChats = (
-      db.prepare('SELECT COUNT(*) AS count FROM chats').get() as { count: number }
+      db
+        .prepare('SELECT COUNT(*) AS count FROM chats WHERE user_id = ?')
+        .get(userId) as { count: number }
     ).count
     const existingNotebooks = (
-      db.prepare('SELECT COUNT(*) AS count FROM notebooks').get() as { count: number }
+      db
+        .prepare('SELECT COUNT(*) AS count FROM notebooks WHERE user_id = ?')
+        .get(userId) as { count: number }
     ).count
 
     if (existingChats > 0 || existingNotebooks > 0) {
-      return { seeded: false, workspace: readWorkspace() }
+      return { seeded: false, workspace: readWorkspace(userId) }
     }
 
     const now = Date.now()
     const insertNotebook = db.prepare(
-      'INSERT INTO notebooks (id, name, notes, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT INTO notebooks (id, user_id, name, notes, created_at) VALUES (?, ?, ?, ?, ?)',
     )
     for (const nb of data.notebooks ?? []) {
-      insertNotebook.run(nb.id, nb.name, nb.notes ?? '', now)
+      insertNotebook.run(nb.id, userId, nb.name, nb.notes ?? '', now)
     }
 
     const insertChat = db.prepare(
-      'INSERT INTO chats (id, title, pinned, notebook_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO chats (id, user_id, title, pinned, notebook_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     )
     for (const chat of data.chats ?? []) {
-      insertChat.run(chat.id, chat.title, chat.pinned ? 1 : 0, chat.notebookId ?? null, now, now)
+      insertChat.run(chat.id, userId, chat.title, chat.pinned ? 1 : 0, chat.notebookId ?? null, now, now)
       insertMessagesForChat(chat.id, chat.messages)
     }
 
     const insertSideThread = db.prepare(
-      `INSERT INTO side_threads (id, chat_id, chat_title, source_id, paragraph, quote, model, include_main_context)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO side_threads (id, user_id, chat_id, chat_title, source_id, paragraph, quote, model, include_main_context)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     for (const thread of data.savedThreads ?? []) {
       insertSideThread.run(
         thread.id,
+        userId,
         thread.chatId ?? null,
         thread.chat,
         thread.sourceId,
@@ -374,6 +430,15 @@ export function seedWorkspaceIfEmpty(data: {
       insertSideThreadMessages(thread.id, thread.messages)
     }
 
-    return { seeded: true, workspace: readWorkspace() }
+    return { seeded: true, workspace: readWorkspace(userId) }
+  })
+}
+
+export function claimLegacyWorkspace(userId: string) {
+  withTransaction(() => { 
+    db.prepare('UPDATE notebooks SET user_id = ? WHERE user_id IS NULL').run(userId)
+    db.prepare('UPDATE chats SET user_id = ? WHERE user_id IS NULL').run(userId)
+    db.prepare('UPDATE side_threads SET user_id = ? WHERE user_id IS NULL').run(userId)
+    
   })
 }
