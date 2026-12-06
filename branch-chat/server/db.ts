@@ -73,3 +73,32 @@ db.exec(`
     position INTEGER NOT NULL
   );
 `)
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    openrouter_key_enc TEXT,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  );
+`)
+
+function ensureUserIdColumn(table: 'notebooks' | 'chats' | 'side_threads') {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  const hasUserId = columns.some(col => col.name === 'user_id')
+  if (!hasUserId) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE;`)
+  }
+}
+
+ensureUserIdColumn('notebooks')
+ensureUserIdColumn('chats')
+ensureUserIdColumn('side_threads')
