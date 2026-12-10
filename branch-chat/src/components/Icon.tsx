@@ -20,6 +20,10 @@ export type IconName =
   | 'trash'
   | 'book'
   | 'refresh'
+  | 'stop'
+  | 'paperclip'
+  | 'file'
+  | 'download'
 
 const ICON_PATHS: Record<IconName, string> = {
   plus: 'M12 5v14M5 12h14',
@@ -43,6 +47,11 @@ const ICON_PATHS: Record<IconName, string> = {
   trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6',
   book: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19v20H6.5a2.5 2.5 0 0 1 0-5H19',
   refresh: 'M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5',
+  stop: 'M7 7h10v10H7z',
+  paperclip:
+    'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48',
+  file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
+  download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
 }
 
 export function Icon({ name, className = '' }: { name: IconName; className?: string }) {

@@ -91,14 +91,16 @@ db.exec(`
   );
 `)
 
-function ensureUserIdColumn(table: 'notebooks' | 'chats' | 'side_threads') {
+function ensureColumn(table: string, column: string, definition: string) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
-  const hasUserId = columns.some(col => col.name === 'user_id')
-  if (!hasUserId) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE;`)
+  const exists = columns.some(col => col.name === column)
+  if (!exists) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`)
   }
 }
 
-ensureUserIdColumn('notebooks')
-ensureUserIdColumn('chats')
-ensureUserIdColumn('side_threads')
+ensureColumn('notebooks', 'user_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE')
+ensureColumn('chats', 'user_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE')
+ensureColumn('side_threads', 'user_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE')
+ensureColumn('messages', 'attachments_json', 'TEXT')
+ensureColumn('side_thread_messages', 'attachments_json', 'TEXT')

@@ -7,10 +7,22 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { BUTTON_CLASS, MODELS, type ModelProvider, type SideThread } from '../types/chat'
+import {
+  BUTTON_CLASS,
+  type Attachment,
+  type ModelProvider,
+  type OpenRouterModelOption,
+  type SideThread,
+} from '../types/chat'
+import { ACCEPTED_FILE_TYPES } from '../utils/attachments'
+import { splitMarkdownBlocks } from '../utils/markdown'
+import { formatModelLabel } from '../utils/models'
 import { loadFromStorage, saveToStorage } from '../utils/storage'
 import { formatRelativeTime } from '../utils/time'
+import { MessageAttachmentsView, PendingAttachmentsBar } from './AttachmentList'
 import { Icon } from './Icon'
+import { MarkdownBlockView } from './MarkdownBlocks'
+import { ModelPickerDropdown } from './ModelPickerDropdown'
 
 const DEFAULT_PANEL_WIDTH = 440
 const MIN_PANEL_WIDTH = 320
@@ -19,15 +31,21 @@ const MAX_PANEL_WIDTH = 920
 interface SideThreadPanelProps {
   sideThread: SideThread
   model: ModelProvider
+  availableModels?: OpenRouterModelOption[]
   sideInput: string
+  attachments?: Attachment[]
   now: number
   branchStorageError: boolean
   maximized: boolean
+  streamingMessageId?: number | null
   composeRef: RefObject<HTMLTextAreaElement | null>
   endRef: RefObject<HTMLDivElement | null>
   themeToggle: ReactNode
   onInputChange: (value: string) => void
+  onAddFiles?: (files: FileList | File[]) => void
+  onRemoveAttachment?: (id: string) => void
   onSend: () => void
+  onStop?: () => void
   onChangeModel: (model: ModelProvider) => void
   onToggleContext: () => void
   onToggleMaximize: () => void
@@ -39,15 +57,21 @@ interface SideThreadPanelProps {
 export function SideThreadPanel({
   sideThread,
   model,
+  availableModels = [],
   sideInput,
+  attachments = [],
   now,
   branchStorageError,
   maximized,
+  streamingMessageId = null,
   composeRef,
   endRef,
   themeToggle,
   onInputChange,
+  onAddFiles,
+  onRemoveAttachment,
   onSend,
+  onStop,
   onChangeModel,
   onToggleContext,
   onToggleMaximize,
@@ -60,6 +84,7 @@ export function SideThreadPanel({
     Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, loadFromStorage('thread-side-width', DEFAULT_PANEL_WIDTH))),
   )
   const modelMenuRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const stopDragRef = useRef<(() => void) | null>(null)
   const threadModel = sideThread.model ?? model
   const includeMainContext = sideThread.includeMainContext ?? true
@@ -174,14 +199,16 @@ export function SideThreadPanel({
           </span>
           <div className="min-w-0 flex-1 pl-0.5">
             <h2 className="truncate text-sm font-semibold">
-              {sideThread.messages[0]?.text || 'Side thread'}
+              {sideThread.messages[0]?.text ||
+                sideThread.messages[0]?.attachments?.[0]?.name ||
+                'Side thread'}
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
               {sideThread.messages.length
                 ? branchStorageError
                   ? 'Session only · Storage unavailable'
                   : 'Autosaved on this device'
-                : `A new direction · ${threadModel}`}
+                : `A new direction · ${formatModelLabel(threadModel, availableModels)}`}
             </p>
           </div>
           <div className="md:hidden">{themeToggle}</div>
@@ -288,8 +315,11 @@ export function SideThreadPanel({
           if (message.role === 'user') {
             return (
               <article key={message.id} className="ml-auto w-fit max-w-[85%] sm:max-w-[600px]">
-                <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-[#eef1e8] px-4 py-2 text-[15px] leading-[1.4]">
-                  {message.text}
+                <div className="space-y-2 rounded-2xl rounded-tr-sm bg-[#eef1e8] px-4 py-2 text-[15px] leading-[1.4]">
+                  <MessageAttachmentsView attachments={message.attachments} />
+                  {message.text && (
+                    <div className="whitespace-pre-wrap break-words">{message.text}</div>
+                  )}
                 </div>
                 {timeLabel && (
                   <p className="mt-1 text-right text-[11px] text-[#7a8672]">{timeLabel}</p>
@@ -298,21 +328,39 @@ export function SideThreadPanel({
             )
           }
 
+          const isStreaming = streamingMessageId === message.id
           return (
             <article key={message.id}>
               <div className="mb-2 flex items-center justify-between gap-2 text-sm font-semibold">
                 <span className="flex items-center gap-2">
-                  Arbor<span className="font-normal text-[#738068]">with {threadModel}</span>
+                  Arbor
+                  <span className="font-normal text-[#738068]">
+                    with {formatModelLabel(threadModel, availableModels)}
+                  </span>
                 </span>
-                {timeLabel && (
+                {timeLabel && !isStreaming && (
                   <span className="font-normal text-[11px] text-[#7a8672]">{timeLabel}</span>
                 )}
               </div>
+              {isStreaming && !message.text && (
+                <p className="mb-2.5 flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+                  <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-zinc-400 dark:bg-zinc-500" />
+                  Thinking…
+                </p>
+              )}
+              {message.reasoning && (
+                <details className="mb-3 rounded-lg border border-black/10 bg-black/[0.02] px-3 py-2 text-xs text-zinc-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-zinc-300">
+                  <summary className="cursor-pointer select-none font-medium text-zinc-500 dark:text-zinc-400">
+                    Thought process
+                  </summary>
+                  <div className="mt-2 whitespace-pre-wrap leading-relaxed opacity-90">
+                    {message.reasoning}
+                  </div>
+                </details>
+              )}
               <div className="text-[15px] leading-[1.45] text-zinc-800 dark:text-zinc-100">
-                {message.text.split('\n\n').map((paragraph, index) => (
-                  <p key={index} className="mb-2.5 whitespace-pre-line break-words last:mb-0">
-                    {paragraph}
-                  </p>
+                {splitMarkdownBlocks(message.text).map((block, index) => (
+                  <MarkdownBlockView key={index} block={block} search="" />
                 ))}
               </div>
             </article>
@@ -325,66 +373,121 @@ export function SideThreadPanel({
       <form
         onSubmit={e => {
           e.preventDefault()
-          onSend()
+          if (streamingMessageId === null) onSend()
         }}
         className="border-t border-indigo-700/10 p-3 dark:border-[rgba(166,183,255,0.14)]"
       >
         <div className={maximized ? 'mx-auto w-full max-w-3xl' : ''}>
-        <div className="flex items-center gap-2 rounded-[26px] border border-[#cfdcc3] bg-white px-3 py-1.5 shadow-sm">
-          <textarea
-            ref={composeRef}
-            aria-label="Message in side thread"
-            placeholder="Explore this direction..."
-            value={sideInput}
-            onChange={e => onInputChange(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                onSend()
-              }
-            }}
-            rows={1}
-            className="max-h-28 min-w-0 flex-1 resize-none py-1.5 text-sm leading-5 outline-none"
-          />
+        <div
+          onDragOver={e => {
+            if (onAddFiles && e.dataTransfer.types.includes('Files')) {
+              e.preventDefault()
+            }
+          }}
+          onDrop={e => {
+            if (!onAddFiles || !e.dataTransfer.files?.length) return
+            e.preventDefault()
+            onAddFiles(e.dataTransfer.files)
+          }}
+          className="rounded-[26px] border border-[#cfdcc3] bg-white px-2.5 py-1.5 shadow-sm"
+        >
+          <PendingAttachmentsBar attachments={attachments} onRemove={onRemoveAttachment} />
+
+          <div className="flex items-center gap-1.5">
+            {onAddFiles && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_FILE_TYPES}
+                  className="hidden"
+                  onChange={e => {
+                    if (e.target.files?.length) onAddFiles(e.target.files)
+                    e.target.value = ''
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach pictures or documents to branch"
+                  title="Attach pictures, PDFs, or text files"
+                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#5c6854] transition-colors hover:bg-[#f1f4ed] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                >
+                  <Icon name="paperclip" className="h-4 w-4" />
+                </button>
+              </>
+            )}
+
+            <textarea
+              ref={composeRef}
+              aria-label="Message in side thread"
+              placeholder="Explore this direction..."
+              value={sideInput}
+              onChange={e => onInputChange(e.target.value)}
+              onPaste={e => {
+                if (!onAddFiles) return
+                const imageFiles = Array.from(e.clipboardData.files).filter(f =>
+                  f.type.startsWith('image/'),
+                )
+                if (imageFiles.length > 0) {
+                  e.preventDefault()
+                  onAddFiles(imageFiles)
+                }
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  if (streamingMessageId === null) onSend()
+                }
+              }}
+              rows={1}
+              className="max-h-28 min-w-0 flex-1 resize-none py-1.5 text-sm leading-5 outline-none"
+            />
 
           <div ref={modelMenuRef} className="relative shrink-0">
             <button
               type="button"
               aria-expanded={modelMenuOpen}
               onClick={() => setModelMenuOpen(prev => !prev)}
-              className="flex h-8 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-600 transition-colors dark:text-zinc-300"
+              className="flex h-8 max-w-[150px] cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-600 transition-colors dark:text-zinc-300"
             >
-              <span>{threadModel}</span>
-              <Icon name="chevron" className="h-3 w-3 rotate-90" />
+              <span className="truncate">{formatModelLabel(threadModel, availableModels)}</span>
+              <Icon name="chevron" className="h-3 w-3 shrink-0 rotate-90" />
             </button>
             {modelMenuOpen && (
-              <div className="absolute bottom-11 right-0 z-20 w-44 rounded-xl border border-[#dbe3d3] bg-white p-1.5 shadow-lg">
-                {MODELS.map(m => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => {
-                      onChangeModel(m)
-                      setModelMenuOpen(false)
-                    }}
-                    className={`${BUTTON_CLASS} flex w-full items-center justify-between px-3 text-sm`}
-                  >
-                    {m}
-                    {threadModel === m && <Icon name="check" />}
-                  </button>
-                ))}
-              </div>
+              <ModelPickerDropdown
+                model={threadModel}
+                availableModels={availableModels}
+                onSelectModel={nextModel => {
+                  onChangeModel(nextModel)
+                  setModelMenuOpen(false)
+                }}
+              />
             )}
           </div>
 
-          <button
-            type="submit"
-            aria-label="Send branch message"
-            disabled={!sideInput.trim()}
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#34583d] text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:bg-[#64755c]"
-          >
-            <Icon name="arrow" className="h-4 w-4" />
-          </button>
+          {streamingMessageId !== null && onStop ? (
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label="Stop branch generation"
+              title="Stop generating"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#34583d] text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            >
+              <Icon name="stop" className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              aria-label="Send branch message"
+              disabled={!sideInput.trim() && attachments.length === 0}
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#34583d] text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:bg-[#64755c]"
+            >
+              <Icon name="arrow" className="h-4 w-4" />
+            </button>
+          )}
+          </div>
         </div>
         <p role="status" className="mt-2 text-center text-[11px] text-[#617056]">
           {branchStorageError

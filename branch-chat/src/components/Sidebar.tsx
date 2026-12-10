@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { Chat, Notebook, SideThread } from '../types/chat'
+import { getUserInitials, type AuthUser } from '../utils/api'
 import { Icon } from './Icon'
 
 interface SidebarProps {
   open: boolean
   desktopOpen: boolean
+  user: AuthUser
   chats: Chat[]
   notebooks: Notebook[]
   activeChatId: string | null
@@ -23,6 +25,7 @@ interface SidebarProps {
   onOpenChat: (chatId: string, highlightQuery?: string) => void
   onTogglePinChat: (chatId: string) => void
   onRenameChat: (chatId: string, newTitle: string) => void
+  onDownloadChat: (chatId: string) => void
   onDeleteChat: (chatId: string) => void
   onAssignChatNotebook: (chatId: string, notebookId?: string) => void
   onOpenNotebook: (notebookId: string) => void
@@ -47,6 +50,7 @@ const SIDEBAR_ICON_BTN =
 export function Sidebar({
   open,
   desktopOpen,
+  user,
   chats,
   notebooks,
   activeChatId,
@@ -65,6 +69,7 @@ export function Sidebar({
   onOpenChat,
   onTogglePinChat,
   onRenameChat,
+  onDownloadChat,
   onDeleteChat,
   onAssignChatNotebook,
   onOpenNotebook,
@@ -111,7 +116,7 @@ export function Sidebar({
     }
     const rect = buttonEl.getBoundingClientRect()
     const x = Math.min(rect.left, window.innerWidth - 180)
-    const estimatedHeight = kind === 'chat' ? 160 + notebooks.length * 32 : 96
+    const estimatedHeight = kind === 'chat' ? 200 + notebooks.length * 32 : 96
     const y =
       rect.bottom + estimatedHeight < window.innerHeight
         ? rect.bottom + 4
@@ -155,7 +160,16 @@ export function Sidebar({
   function chatMatchesSearch(chat: Chat) {
     if (!normalizedQuery) return true
     if (chat.title.toLowerCase().includes(normalizedQuery)) return true
-    return chat.messages.some(m => m.text.toLowerCase().includes(normalizedQuery))
+    return chat.messages.some(
+      m =>
+        m.text.toLowerCase().includes(normalizedQuery) ||
+        m.branches?.some(
+          b =>
+            b.question.toLowerCase().includes(normalizedQuery) ||
+            b.answer.toLowerCase().includes(normalizedQuery),
+        ) ||
+        m.attachments?.some(a => a.name.toLowerCase().includes(normalizedQuery)),
+    )
   }
 
   function renderChatRow(chat: Chat) {
@@ -288,7 +302,11 @@ export function Sidebar({
   }
 
   const filteredNotebooks = normalizedQuery
-    ? notebooks.filter(nb => nb.name.toLowerCase().includes(normalizedQuery))
+    ? notebooks.filter(
+        nb =>
+          nb.name.toLowerCase().includes(normalizedQuery) ||
+          (nb.notes ?? '').toLowerCase().includes(normalizedQuery),
+      )
     : notebooks
   const filteredChats = chats.filter(chatMatchesSearch)
   const pinnedChats = filteredChats.filter(c => c.pinned)
@@ -428,50 +446,52 @@ export function Sidebar({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto pt-6">
-          <div className="mb-5">
-            <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
-              NOTEBOOKS
-            </div>
-            <div className="space-y-0.5">
-              {filteredNotebooks.map(renderNotebookRow)}
-              {!normalizedQuery &&
-                (creatingNotebook ? (
-                  <form
-                    onSubmit={e => {
-                      e.preventDefault()
-                      submitNewNotebook()
-                    }}
-                    className="flex items-center gap-2 rounded-lg px-2 py-1"
-                  >
-                    <Icon name="book" className="h-4 w-4 shrink-0 opacity-70" />
-                    <input
-                      autoFocus
-                      aria-label="New notebook name"
-                      placeholder="Notebook name..."
-                      value={newNotebookName}
-                      onChange={e => setNewNotebookName(e.target.value)}
-                      onBlur={submitNewNotebook}
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') {
-                          setCreatingNotebook(false)
-                          setNewNotebookName('')
-                        }
+          {(!normalizedQuery || filteredNotebooks.length > 0) && (
+            <div className="mb-5">
+              <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wider text-zinc-400 dark:text-zinc-500">
+                NOTEBOOKS
+              </div>
+              <div className="space-y-0.5">
+                {filteredNotebooks.map(renderNotebookRow)}
+                {!normalizedQuery &&
+                  (creatingNotebook ? (
+                    <form
+                      onSubmit={e => {
+                        e.preventDefault()
+                        submitNewNotebook()
                       }}
-                      className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
-                    />
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setCreatingNotebook(true)}
-                    className={`${SIDEBAR_ITEM} text-zinc-600 dark:text-zinc-400`}
-                  >
-                    <Icon name="plus" />
-                    <span>New notebook</span>
-                  </button>
-                ))}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1"
+                    >
+                      <Icon name="book" className="h-4 w-4 shrink-0 opacity-70" />
+                      <input
+                        autoFocus
+                        aria-label="New notebook name"
+                        placeholder="Notebook name..."
+                        value={newNotebookName}
+                        onChange={e => setNewNotebookName(e.target.value)}
+                        onBlur={submitNewNotebook}
+                        onKeyDown={e => {
+                          if (e.key === 'Escape') {
+                            setCreatingNotebook(false)
+                            setNewNotebookName('')
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded border border-emerald-600/50 bg-transparent px-1.5 py-1 text-sm outline-none"
+                      />
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setCreatingNotebook(true)}
+                      className={`${SIDEBAR_ITEM} text-zinc-600 dark:text-zinc-400`}
+                    >
+                      <Icon name="plus" />
+                      <span>New notebook</span>
+                    </button>
+                  ))}
+              </div>
             </div>
-          </div>
+          )}
 
           {pinnedChats.length > 0 && (
             <div className="mb-5">
@@ -539,7 +559,9 @@ export function Sidebar({
                           <Icon name="branch" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-medium">
-                              {thread.messages[0]?.text || 'Side thread'}
+                              {thread.messages[0]?.text ||
+                                thread.messages[0]?.attachments?.[0]?.name ||
+                                'Side thread'}
                             </span>
                             <span className="block truncate text-xs text-zinc-400 dark:text-zinc-500">
                               {promptCount} {promptCount === 1 ? 'prompt' : 'prompts'} ·{' '}
@@ -580,13 +602,13 @@ export function Sidebar({
             onClick={onOpenAccount}
             className={`${SIDEBAR_ITEM} min-w-0 flex-1`}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
-              AK
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600/15 text-xs font-semibold text-indigo-700 dark:bg-[rgba(166,183,255,0.16)] dark:text-[rgb(166,183,255)]">
+              {getUserInitials(user.name)}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">Alex Kim</span>
+              <span className="block truncate text-sm font-medium">{user.name}</span>
               <span className="block truncate text-xs text-zinc-400 dark:text-zinc-500">
-                Personal workspace
+                {user.hasOpenRouterKey ? 'OpenRouter connected' : 'Add API key'}
               </span>
             </span>
             <Icon name="settings" />
@@ -622,6 +644,18 @@ export function Sidebar({
           >
             <Icon name="pencil" className="h-3.5 w-3.5" />
             Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onDownloadChat(menuChat.id)
+              setMenuState(null)
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors"
+          >
+            <Icon name="download" className="h-3.5 w-3.5" />
+            Download (.md)
           </button>
 
           {notebooks.length > 0 && (

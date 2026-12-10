@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { BUTTON_CLASS, type Branch } from '../types/chat'
+import { splitMarkdownBlocks } from '../utils/markdown'
 import { Icon } from './Icon'
+import { MarkdownBlockView } from './MarkdownBlocks'
 
 interface InlineBranchCardProps {
   branch: Branch
@@ -52,19 +54,30 @@ export function InlineBranchCard({ branch, onToggle, onDelete }: InlineBranchCar
       {branch.open && (
         <div className="mt-1 pb-2 pl-2">
           <p className="mb-2 text-sm italic opacity-70">“{branch.quote}”</p>
-          <p className="whitespace-pre-line text-sm leading-[1.45] text-zinc-600 dark:text-zinc-300">
-            {branch.answer}
-          </p>
-          <div className="mt-2 flex items-center gap-1">
-            <button
-              type="button"
-              onClick={copyAnswer}
-              className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-zinc-500 transition-colors dark:text-zinc-400"
-            >
-              <Icon name={copied ? 'check' : 'copy'} className="h-3 w-3" />
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
+          {!branch.answer ? (
+            <p className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-zinc-400 dark:bg-zinc-500" />
+              Thinking…
+            </p>
+          ) : (
+            <div className="text-sm leading-[1.45] text-zinc-700 dark:text-zinc-200">
+              {splitMarkdownBlocks(branch.answer).map((block, idx) => (
+                <MarkdownBlockView key={idx} block={block} search="" />
+              ))}
+            </div>
+          )}
+          {branch.answer && (
+            <div className="mt-2 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={copyAnswer}
+                className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-zinc-500 transition-colors dark:text-zinc-400"
+              >
+                <Icon name={copied ? 'check' : 'copy'} className="h-3 w-3" />
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -19,6 +19,7 @@ interface MessageRow {
   chat_id: string
   role: 'user' | 'assistant'
   text: string
+  attachments_json: string | null
   created_at: number | null
 }
 
@@ -49,7 +50,18 @@ interface SideThreadMessageRow {
   side_thread_id: number
   role: 'user' | 'assistant'
   text: string
+  attachments_json: string | null
   created_at: number | null
+}
+
+function parseAttachmentsJson(raw: string | null): unknown[] | undefined {
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export function readWorkspace(userId: string) {
@@ -65,7 +77,7 @@ export function readWorkspace(userId: string) {
 
   const messageRows = db
     .prepare(
-      `SELECT m.id, m.chat_id, m.role, m.text, m.created_at
+      `SELECT m.id, m.chat_id, m.role, m.text, m.attachments_json, m.created_at
        FROM messages m
        JOIN chats c ON c.id = m.chat_id
        WHERE c.user_id = ?
@@ -92,7 +104,7 @@ export function readWorkspace(userId: string) {
 
   const sideMsgRows = db
     .prepare(
-      `SELECT sm.id, sm.side_thread_id, sm.role, sm.text, sm.created_at
+      `SELECT sm.id, sm.side_thread_id, sm.role, sm.text, sm.attachments_json, sm.created_at
        FROM side_thread_messages sm
        JOIN side_threads st ON st.id = sm.side_thread_id
        WHERE st.user_id = ?
@@ -120,11 +132,13 @@ export function readWorkspace(userId: string) {
   const messagesByChat = new Map<string, object[]>()
   for (const row of messageRows) {
     const branches = branchesByMessage.get(row.id)
+    const attachments = parseAttachmentsJson(row.attachments_json)
     const list = messagesByChat.get(row.chat_id) ?? []
     list.push({
       id: row.id,
       role: row.role,
       text: row.text,
+      attachments,
       createdAt: row.created_at ?? undefined,
       branches: branches && branches.length > 0 ? branches : undefined,
     })
@@ -134,11 +148,13 @@ export function readWorkspace(userId: string) {
   // 3. Group side-thread messages by side_thread_id
   const messagesBySideThread = new Map<number, object[]>()
   for (const row of sideMsgRows) {
+    const attachments = parseAttachmentsJson(row.attachments_json)
     const list = messagesBySideThread.get(row.side_thread_id) ?? []
     list.push({
       id: row.id,
       role: row.role,
       text: row.text,
+      attachments,
       createdAt: row.created_at ?? undefined,
     })
     messagesBySideThread.set(row.side_thread_id, list)
@@ -197,22 +213,33 @@ export interface InputBranch {
   model?: string
 }
 
+export interface InputAttachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  kind: 'image' | 'pdf' | 'text'
+  data: string
+}
+
 export interface InputMessage {
   id: number
   role: 'user' | 'assistant'
   text: string
+  attachments?: InputAttachment[]
   createdAt?: number
   branches?: InputBranch[]
 } 
 
 function insertMessagesForChat(chatId: string, messages: InputMessage[], startPos = 0) {
-  const insertMessage = db.prepare('INSERT INTO messages (id,chat_id, role, text, created_at, position) VALUES (?, ?, ?, ?, ?, ?)')
+  const insertMessage = db.prepare('INSERT INTO messages (id, chat_id, role, text, attachments_json, created_at, position) VALUES (?, ?, ?, ?, ?, ?, ?)')
   const insertBranch = db.prepare('INSERT INTO branches (id, message_id, quote, question, answer, open, paragraph, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
 
   for(let i=0;i < messages.length; i++)
   {
     const m=messages[i]
-    insertMessage.run(m.id, chatId, m.role, m.text, m.createdAt ?? null,startPos+ i)
+    const attachmentsJson = m.attachments?.length ? JSON.stringify(m.attachments) : null
+    insertMessage.run(m.id, chatId, m.role, m.text, attachmentsJson, m.createdAt ?? null, startPos + i)
 
      for(const b of m.branches ?? [])
      {
@@ -314,11 +341,12 @@ export interface InputSideThread {
 
 function insertSideThreadMessages(threadId: number, messages: InputMessage[], startPos = 0) {
   const insertSideMsg = db.prepare(
-    'INSERT INTO side_thread_messages (id, side_thread_id, role, text, created_at, position) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO side_thread_messages (id, side_thread_id, role, text, attachments_json, created_at, position) VALUES (?, ?, ?, ?, ?, ?, ?)',
   )
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]
-    insertSideMsg.run(m.id, threadId, m.role, m.text, m.createdAt ?? null, startPos + i)
+    const attachmentsJson = m.attachments?.length ? JSON.stringify(m.attachments) : null
+    insertSideMsg.run(m.id, threadId, m.role, m.text, attachmentsJson, m.createdAt ?? null, startPos + i)
   }
 }
 

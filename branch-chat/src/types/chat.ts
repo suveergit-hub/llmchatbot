@@ -1,9 +1,32 @@
-export type ModelProvider = 'ChatGPT' | 'Claude' | 'Gemini'
+export type ModelPreset = 'ChatGPT' | 'Claude' | 'Gemini' | 'Free'
+export type ModelProvider = ModelPreset | (string & {})
+export type EffortLevel = 'auto' | 'low' | 'medium' | 'high'
 
-export const MODELS: ModelProvider[] = ['ChatGPT', 'Claude', 'Gemini']
+export const MODELS: ModelPreset[] = ['Free', 'ChatGPT', 'Claude', 'Gemini']
+export const EFFORT_LEVELS: EffortLevel[] = ['auto', 'low', 'medium', 'high']
+
+export interface OpenRouterModelOption {
+  id: string
+  name: string
+  contextLength: number
+  promptPerMillion: number
+  completionPerMillion: number
+  isFree: boolean
+  supportsImages: boolean
+  supportsReasoning: boolean
+}
 
 export const BUTTON_CLASS =
   'min-h-11 cursor-pointer rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700'
+
+export interface Attachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  kind: 'image' | 'pdf' | 'text'
+  data: string
+}
 
 export interface Branch {
   id: number
@@ -19,6 +42,8 @@ export interface Message {
   id: number
   role: 'user' | 'assistant'
   text: string
+  reasoning?: string
+  attachments?: Attachment[]
   createdAt?: number
   branches?: Branch[]
 }

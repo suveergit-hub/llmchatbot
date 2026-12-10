@@ -1,35 +1,47 @@
 import { useEffect, useRef, useState } from 'react'
+import { AuthScreen } from './components/AuthScreen'
 import { ChatComposer } from './components/ChatComposer'
 import { Icon } from './components/Icon'
 import { InteractiveDots } from './components/InteractiveDots'
 import { MessageItem } from './components/MessageItem'
+import { PromptNavRail } from './components/PromptNavRail'
 import { Sidebar } from './components/Sidebar'
 import { SideThreadPanel } from './components/SideThreadPanel'
 import { WorkspaceModal } from './components/WorkspaceModal'
-import { demoAnswerFor } from './data/demoData'
 import {
   BUTTON_CLASS,
+  MODELS,
+  type Attachment,
   type Branch,
   type Chat,
+  type EffortLevel,
   type Message,
   type ModelProvider,
   type Notebook,
+  type OpenRouterModelOption,
   type SelectionPopup,
   type SideThread,
 } from './types/chat'
-import { api } from './utils/api'
+import { api, type AuthUser } from './utils/api'
+import { readAttachmentFiles } from './utils/attachments'
+import { downloadChatMarkdown } from './utils/exportChat'
 import { isStorageBlocked, loadFromStorage, removeFromStorage, saveToStorage } from './utils/storage'
+import { updateTabIndicator, type TabStatus } from './utils/tabIndicator'
 import { DARK_THEME_CLASSES, LIGHT_THEME_CLASSES } from './utils/theme'
 
 const createTimestamp = () => Date.now()
 
 export default function App() {
-  // 1. Theme state (dark or light mode)
+  // 1. Theme & Auth session state
   const [darkMode, setDarkMode] = useState(() => {
     const saved = loadFromStorage<string | null>('thread-theme', null)
     if (saved === 'dark' || saved === 'light') return saved === 'dark'
     return window.matchMedia('(prefers-color-scheme: dark)').matches
   })
+  const [user, setUser] = useState<AuthUser | null>(null)
+  const [authChecking, setAuthChecking] = useState(true)
+  const [workspaceLoadedUserId, setWorkspaceLoadedUserId] = useState<string | null>(null)
+  const workspaceLoading = Boolean(user && workspaceLoadedUserId !== user.id)
 
   // 2. Main chat & notebook state (loaded from SQLite on boot)
   const [chats, setChats] = useState<Chat[]>([])
@@ -45,9 +57,22 @@ export default function App() {
     ? notebooks.find(n => n.id === activeNotebookId) ?? null
     : null
   const messages = activeChat?.messages ?? []
-  const [model, setModel] = useState<ModelProvider>('ChatGPT')
+  const [model, setModel] = useState<ModelProvider>(() => {
+    const saved = loadFromStorage<string | null>('thread-model', null)
+    if (saved && ((MODELS as string[]).includes(saved) || saved.includes('/'))) {
+      return saved
+    }
+    return 'Free'
+  })
+  const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModelOption[]>([])
+  const [effort, setEffort] = useState<EffortLevel>('auto')
   const [modelOpen, setModelOpen] = useState(false)
   const [input, setInput] = useState('')
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const [pendingSideAttachments, setPendingSideAttachments] = useState<Attachment[]>([])
+  const [streamingMessageId, setStreamingMessageId] = useState<number | null>(null)
+  const [streamingSideMessageId, setStreamingSideMessageId] = useState<number | null>(null)
+  const [tabStatus, setTabStatus] = useState<TabStatus>('idle')
 
   // 3. Search & navigation state
   const [search, setSearch] = useState('')
@@ -71,6 +96,7 @@ export default function App() {
   const [sidePanelOpen, setSidePanelOpen] = useState(true)
   const [sideMaximized, setSideMaximized] = useState(false)
   const [showScrollDown, setShowScrollDown] = useState(false)
+  const [activePromptId, setActivePromptId] = useState<number | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
@@ -87,6 +113,10 @@ export default function App() {
   const accountButton = useRef<HTMLButtonElement>(null)
   const compose = useRef<HTMLTextAreaElement>(null)
   const notesSaveTimers = useRef<Map<string, number>>(new Map())
+  const streamAbortRef = useRef<AbortController | null>(null)
+  const sideAbortRef = useRef<AbortController | null>(null)
+  const branchAbortRef = useRef<AbortController | null>(null)
+  const discardedStreamsRef = useRef<WeakSet<AbortController>>(new WeakSet())
 
   function syncDb(promise: Promise<unknown>) {
     promise.catch(err => {
@@ -102,8 +132,66 @@ export default function App() {
     saveToStorage('thread-theme', darkMode ? 'dark' : 'light')
   }, [darkMode])
 
-  // Load notebooks, chats, and saved side threads from SQLite on boot
+  // Keep the browser tab favicon dot synced with streaming state (gray -> indigo/purple -> cleared on focus)
   useEffect(() => {
+    updateTabIndicator(tabStatus)
+  }, [tabStatus])
+
+  useEffect(() => {
+    const clearDoneOnReturn = () => {
+      if (document.visibilityState === 'visible') {
+        setTabStatus(prev => (prev === 'done' ? 'idle' : prev))
+      }
+    }
+    window.addEventListener('focus', clearDoneOnReturn)
+    document.addEventListener('visibilitychange', clearDoneOnReturn)
+    return () => {
+      window.removeEventListener('focus', clearDoneOnReturn)
+      document.removeEventListener('visibilitychange', clearDoneOnReturn)
+    }
+  }, [])
+
+  useEffect(() => {
+    const abortRefs = [streamAbortRef, sideAbortRef, branchAbortRef]
+    return () => {
+      for (const ref of abortRefs) {
+        ref.current?.abort()
+      }
+    }
+  }, [])
+
+  // Check active login cookie once on boot
+  useEffect(() => {
+    let cancelled = false
+    const timers = notesSaveTimers.current
+
+    async function checkAuth() {
+      try {
+        const res = await api.getMe()
+        if (!cancelled) setUser(res.user)
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Failed to check session:', err)
+          setUser(null)
+        }
+      } finally {
+        if (!cancelled) setAuthChecking(false)
+      }
+    }
+
+    checkAuth()
+    return () => {
+      cancelled = true
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer)
+      }
+      timers.clear()
+    }
+  }, [])
+
+  // Load this user's notebooks, chats, and saved side threads from SQLite whenever signed in
+  useEffect(() => {
+    if (!user?.id) return
     let cancelled = false
 
     async function loadWorkspace() {
@@ -142,19 +230,24 @@ export default function App() {
           console.error('Failed to load workspace:', err)
           setNotice('Could not reach SQLite backend — make sure npm run dev is running.')
         }
+      } finally {
+        if (!cancelled && user?.id) {
+          setWorkspaceLoadedUserId(user.id)
+        }
       }
     }
 
-    const timers = notesSaveTimers.current
     loadWorkspace()
+    api
+      .getAiModels()
+      .then(res => {
+        if (!cancelled) setOpenRouterModels(res.models)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
-      for (const timer of timers.values()) {
-        window.clearTimeout(timer)
-      }
-      timers.clear()
     }
-  }, [])
+  }, [user?.id])
 
   useEffect(() => {
     saveToStorage('thread-active-chat', activeChat?.id ?? null)
@@ -163,6 +256,10 @@ export default function App() {
   useEffect(() => {
     saveToStorage('thread-active-notebook', activeNotebook?.id ?? null)
   }, [activeNotebook?.id])
+
+  useEffect(() => {
+    saveToStorage('thread-model', model)
+  }, [model])
 
   useEffect(() => {
     if (!selection || branchTarget) return
@@ -256,6 +353,7 @@ export default function App() {
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
+      if (!user) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && activeChat) {
         e.preventDefault()
         setSearchOpen(true)
@@ -275,6 +373,11 @@ export default function App() {
         else enterFocusMode()
       }
       if (e.key === 'Escape' && !account && !selection && !branchTarget) {
+        if (searchOpen) {
+          setSearchOpen(false)
+          setSearch('')
+          return
+        }
         if (sideThread && sidePanelOpen && sideMaximized) {
           setSideMaximized(false)
           return
@@ -295,17 +398,40 @@ export default function App() {
     return () => window.removeEventListener('keydown', onShortcut)
   })
 
-  // Recheck whether the scroll-to-bottom arrow should show when switching chats or adding messages
+  // Recheck scroll-to-bottom button and active prompt dot when switching chats or adding messages
   useEffect(() => {
-    const id = requestAnimationFrame(updateScrollDownButton)
+    const id = requestAnimationFrame(updateScrollIndicators)
     return () => cancelAnimationFrame(id)
   }, [activeChat?.id, messages.length])
 
-  function updateScrollDownButton() {
+  function updateScrollIndicators() {
     const el = chatScrollRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     setShowScrollDown(distanceFromBottom > 120)
+
+    const containerTop = el.getBoundingClientRect().top
+    const promptNodes = el.querySelectorAll<HTMLElement>('[data-prompt-id]')
+    let currentId: number | null = null
+    for (const node of promptNodes) {
+      const id = Number(node.dataset.promptId)
+      if (!Number.isFinite(id)) continue
+      if (currentId === null) currentId = id
+      if (node.getBoundingClientRect().top - containerTop <= 140) {
+        currentId = id
+      }
+    }
+    setActivePromptId(currentId)
+  }
+
+  function scrollToPrompt(messageId: number) {
+    const el = chatScrollRef.current
+    if (!el) return
+    const target = el.querySelector<HTMLElement>(`[data-prompt-id="${messageId}"]`)
+    if (!target) return
+    const topOffset =
+      target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 24
+    el.scrollTo({ top: Math.max(0, topOffset), behavior: 'smooth' })
   }
 
   function scrollToBottom() {
@@ -335,6 +461,9 @@ export default function App() {
   }
 
   function clearSideThreadState() {
+    abortStreamRef(sideAbortRef, false)
+    setStreamingSideMessageId(null)
+    setPendingSideAttachments([])
     setSideThread(null)
     setSideInput('')
     setSidePanelOpen(true)
@@ -350,22 +479,271 @@ export default function App() {
     )
   }
 
-  function send() {
-    if (!input.trim()) return
-    const text = input.trim()
-    const timestamp = Date.now()
-    const newMessages: Message[] = [
-      { id: timestamp, role: 'user', text, createdAt: timestamp },
-      {
-        id: timestamp + 1,
-        role: 'assistant',
-        text: demoAnswerFor(text),
-        createdAt: timestamp,
+  type AiChatMessage = {
+    role: 'system' | 'user' | 'assistant'
+    content: string
+    attachments?: Attachment[]
+  }
+
+  function abortStreamRef(ref: { current: AbortController | null }, discard: boolean) {
+    const controller = ref.current
+    if (!controller) return
+    if (discard) {
+      discardedStreamsRef.current.add(controller)
+    }
+    controller.abort()
+    ref.current = null
+  }
+
+  function stopGenerating(discard = false) {
+    abortStreamRef(streamAbortRef, discard)
+    abortStreamRef(branchAbortRef, discard)
+    setStreamingMessageId(null)
+    if (discard) {
+      abortStreamRef(sideAbortRef, true)
+      setStreamingSideMessageId(null)
+    }
+    setTabStatus('idle')
+  }
+
+  function stopSideGenerating(discard = false) {
+    abortStreamRef(sideAbortRef, discard)
+    setStreamingSideMessageId(null)
+    setTabStatus(streamAbortRef.current ? 'generating' : 'idle')
+  }
+
+  function buildNotebookSystemMessage(notebookId?: string): AiChatMessage | null {
+    const nb = notebookId ? notebooks.find(n => n.id === notebookId) : null
+    const notes = nb?.notes?.trim()
+    if (!notes) return null
+    return {
+      role: 'system',
+      content: `Project notebook "${nb!.name}" instructions:\n${notes}`,
+    }
+  }
+
+  function withNotebookSystem(notebookId: string | undefined, items: AiChatMessage[]): AiChatMessage[] {
+    const sys = buildNotebookSystemMessage(notebookId)
+    return sys ? [sys, ...items] : items
+  }
+
+  function serializeChatMessages(
+    items: Message[],
+    options?: { keepLatestAttachments?: boolean; maxMessages?: number },
+  ): AiChatMessage[] {
+    const sliced =
+      options?.maxMessages && items.length > options.maxMessages
+        ? items.slice(-options.maxMessages)
+        : items
+
+    return sliced.map((m, idx) => {
+      const isLast = idx === sliced.length - 1
+      if (options?.keepLatestAttachments && isLast && m.attachments?.length) {
+        return {
+          role: m.role,
+          content: m.text,
+          attachments: m.attachments,
+        }
+      }
+      if (m.attachments?.length) {
+        const fileList = m.attachments.map(a => `[Attached earlier: ${a.name}]`).join(' ')
+        return {
+          role: m.role,
+          content: m.text ? `${fileList}\n\n${m.text}` : fileList,
+        }
+      }
+      return {
+        role: m.role,
+        content: m.text,
+      }
+    })
+  }
+
+  async function streamWithLifecycle(options: {
+    abortRef: { current: AbortController | null }
+    messages: AiChatMessage[]
+    model: ModelProvider
+    effort?: EffortLevel
+    onStart: () => void
+    onChunk: (accumulatedText: string, accumulatedReasoning: string) => void
+    onPersist: (finalText: string, finalReasoning: string) => void
+    onRollback: () => void
+    onFinally: () => void
+  }) {
+    options.abortRef.current?.abort()
+    const controller = new AbortController()
+    options.abortRef.current = controller
+    options.onStart()
+    setTabStatus('generating')
+    setNotice('')
+
+    let accumulatedText = ''
+    let accumulatedReasoning = ''
+
+    try {
+      await api.streamAiChat({
+        messages: options.messages,
+        model: options.model,
+        effort: options.effort ?? effort,
+        signal: controller.signal,
+        onDelta: chunk => {
+          if (chunk.content) accumulatedText += chunk.content
+          if (chunk.reasoning) accumulatedReasoning += chunk.reasoning
+          options.onChunk(accumulatedText, accumulatedReasoning)
+        },
+      })
+
+      if (discardedStreamsRef.current.has(controller)) return
+
+      if (!accumulatedText.trim()) {
+        options.onRollback()
+        setNotice('The model returned an empty reply.')
+        setTabStatus('idle')
+        return
+      }
+
+      options.onPersist(accumulatedText, accumulatedReasoning)
+      const isViewingTab = document.visibilityState === 'visible' && document.hasFocus()
+      setTabStatus(isViewingTab ? 'idle' : 'done')
+    } catch (err) {
+      if (discardedStreamsRef.current.has(controller)) return
+
+      if (accumulatedText.trim()) {
+        options.onPersist(accumulatedText, accumulatedReasoning)
+      } else {
+        options.onRollback()
+      }
+      setTabStatus('idle')
+      if (!controller.signal.aborted) {
+        setNotice(err instanceof Error ? err.message : 'Failed to get a response from OpenRouter.')
+      }
+    } finally {
+      if (options.abortRef.current === controller) {
+        options.abortRef.current = null
+        options.onFinally()
+      }
+    }
+  }
+
+  async function runMainChatStream(options: {
+    chatId: string
+    assistantMessageId: number
+    conversation: AiChatMessage[]
+    onPersist: (finalText: string, finalReasoning: string) => void
+    onRollback: () => void
+  }) {
+    await streamWithLifecycle({
+      abortRef: streamAbortRef,
+      messages: options.conversation,
+      model,
+      onStart: () => setStreamingMessageId(options.assistantMessageId),
+      onChunk: (accumulatedText, accumulatedReasoning) => {
+        setChats(prev =>
+          prev.map(chat =>
+            chat.id === options.chatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map(msg =>
+                    msg.id === options.assistantMessageId
+                      ? {
+                          ...msg,
+                          text: accumulatedText,
+                          reasoning: accumulatedReasoning || undefined,
+                        }
+                      : msg,
+                  ),
+                }
+              : chat,
+          ),
+        )
       },
-    ]
+      onPersist: options.onPersist,
+      onRollback: options.onRollback,
+      onFinally: () => setStreamingMessageId(null),
+    })
+  }
+
+  async function attachFilesTo(
+    files: FileList | File[],
+    current: Attachment[],
+    setList: (updater: (prev: Attachment[]) => Attachment[]) => void,
+  ) {
+    try {
+      const { added, errors } = await readAttachmentFiles(files, current)
+      if (added.length > 0) {
+        setList(prev => [...prev, ...added])
+      }
+      if (errors.length > 0) {
+        setNotice(errors[0])
+      } else {
+        setNotice('')
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not attach selected file.')
+    }
+  }
+
+  function handleAddFiles(files: FileList | File[]) {
+    return attachFilesTo(files, pendingAttachments, setPendingAttachments)
+  }
+
+  function handleAddSideFiles(files: FileList | File[]) {
+    return attachFilesTo(files, pendingSideAttachments, setPendingSideAttachments)
+  }
+
+  function handleRemoveAttachment(id: string) {
+    setPendingAttachments(prev => prev.filter(att => att.id !== id))
+  }
+
+  function handleRemoveSideAttachment(id: string) {
+    setPendingSideAttachments(prev => prev.filter(att => att.id !== id))
+  }
+
+  function downloadChat(chatId: string) {
+    const target = chats.find(c => c.id === chatId)
+    if (!target) return
+    const notebook = target.notebookId
+      ? notebooks.find(n => n.id === target.notebookId) ?? null
+      : null
+    const chatThreads = savedThreads.filter(thread =>
+      thread.chatId ? thread.chatId === target.id : thread.chat === target.title,
+    )
+    downloadChatMarkdown(target, { notebook, sideThreads: chatThreads })
+  }
+
+  function send() {
+    if ((!input.trim() && pendingAttachments.length === 0) || streamingMessageId !== null) return
+    const text = input.trim()
+    const attachmentsToSend = pendingAttachments
+    const timestamp = createTimestamp()
+    const userMsg: Message = {
+      id: timestamp,
+      role: 'user',
+      text,
+      attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+      createdAt: timestamp,
+    }
+    const assistantMsg: Message = {
+      id: timestamp + 1,
+      role: 'assistant',
+      text: '',
+      createdAt: timestamp,
+    }
+    const newMessages = [userMsg, assistantMsg]
+    const conversation = withNotebookSystem(
+      activeChat ? activeChat.notebookId : activeNotebook?.id,
+      serializeChatMessages([...messages, userMsg], { keepLatestAttachments: true }),
+    )
+
+    setInput('')
+    setPendingAttachments([])
+    if (compose.current) compose.current.style.height = 'auto'
+    setTimeout(scrollToBottom, 50)
+
+    const titleSource = text || attachmentsToSend[0]?.name || 'New conversation'
+    const autoTitle = titleSource.length > 36 ? `${titleSource.slice(0, 36)}…` : titleSource
 
     if (!activeChat) {
-      const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
       const created: Chat = {
         id: `chat-${timestamp}`,
         title: autoTitle,
@@ -375,15 +753,37 @@ export default function App() {
       }
       setChats(prev => [created, ...prev])
       setActiveChatId(created.id)
-      syncDb(api.createChat(created))
+
+      void runMainChatStream({
+        chatId: created.id,
+        assistantMessageId: assistantMsg.id,
+        conversation,
+        onPersist: (finalText, finalReasoning) => {
+          const finalAssistant: Message = {
+            ...assistantMsg,
+            text: finalText,
+            reasoning: finalReasoning || undefined,
+          }
+          syncDb(api.createChat({ ...created, messages: [userMsg, finalAssistant] }))
+        },
+        onRollback: () => {
+          setChats(prev => prev.filter(c => c.id !== created.id))
+          setActiveChatId(prev => (prev === created.id ? null : prev))
+          setInput(text)
+          setPendingAttachments(attachmentsToSend)
+        },
+      })
     } else {
+      const targetChatId = activeChat.id
+      const previousTitle = activeChat.title
+      const previousMessages = activeChat.messages
       const shouldAutoTitle =
         activeChat.messages.length === 0 && activeChat.title.startsWith('Untitled conversation')
-      const autoTitle = text.length > 36 ? `${text.slice(0, 36)}…` : text
       const nextTitle = shouldAutoTitle ? autoTitle : undefined
+
       setChats(prev =>
         prev.map(chat =>
-          chat.id === activeChat.id
+          chat.id === targetChatId
             ? {
                 ...chat,
                 title: nextTitle ?? chat.title,
@@ -392,16 +792,38 @@ export default function App() {
             : chat,
         ),
       )
-      syncDb(api.appendChatMessages(activeChat.id, newMessages, nextTitle))
-    }
 
-    setInput('')
-    if (compose.current) compose.current.style.height = 'auto'
-    setTimeout(scrollToBottom, 50)
+      void runMainChatStream({
+        chatId: targetChatId,
+        assistantMessageId: assistantMsg.id,
+        conversation,
+        onPersist: (finalText, finalReasoning) => {
+          const finalAssistant: Message = {
+            ...assistantMsg,
+            text: finalText,
+            reasoning: finalReasoning || undefined,
+          }
+          syncDb(api.appendChatMessages(targetChatId, [userMsg, finalAssistant], nextTitle))
+        },
+        onRollback: () => {
+          setChats(prev =>
+            prev.map(chat =>
+              chat.id === targetChatId
+                ? { ...chat, title: previousTitle, messages: previousMessages }
+                : chat,
+            ),
+          )
+          setInput(text)
+          setPendingAttachments(attachmentsToSend)
+        },
+      })
+    }
   }
 
   function goHome() {
+    stopGenerating()
     clearSideThreadState()
+    setPendingAttachments([])
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
@@ -414,21 +836,20 @@ export default function App() {
   }
 
   function newChat() {
-    clearSideThreadState()
-    setBranchTarget(null)
-    setSelection(null)
-    setBranchInput('')
-    setActiveChatId(null)
-    setSidebar(false)
-    setTimeout(() => compose.current?.focus(), 0)
+    goHome()
   }
 
   function openChat(chatId: string, highlightQuery?: string) {
+    if (activeChatId && activeChatId !== chatId) {
+      stopGenerating()
+    }
     clearSideThreadState()
+    setPendingAttachments([])
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
     setActiveChatId(chatId)
+    setActiveNotebookId(null)
     setSidebar(false)
     if (highlightQuery) {
       setSearch(highlightQuery)
@@ -468,6 +889,10 @@ export default function App() {
   }
 
   function deleteChat(chatId: string) {
+    if (activeChat?.id === chatId && streamingMessageId !== null) {
+      stopGenerating(true)
+    }
+
     const target = chats.find(c => c.id === chatId)
     const remaining = chats.filter(c => c.id !== chatId)
 
@@ -504,7 +929,9 @@ export default function App() {
   }
 
   function openNotebook(notebookId: string) {
+    stopGenerating()
     clearSideThreadState()
+    setPendingAttachments([])
     setBranchTarget(null)
     setSelection(null)
     setBranchInput('')
@@ -516,7 +943,7 @@ export default function App() {
 
   function createNotebook(name: string) {
     const created: Notebook = {
-      id: `nb-${Date.now()}`,
+      id: `nb-${createTimestamp()}`,
       name,
       notes: '',
     }
@@ -560,26 +987,97 @@ export default function App() {
   }
 
   function addBranch() {
-    if (!branchTarget || !branchInput.trim()) return
+    if (!activeChat || !branchTarget || !branchInput.trim()) return
+    const targetChatId = activeChat.id
     const targetMessageId = branchTarget.id
+    const question = branchInput.trim()
+    const quote = branchTarget.quote
+    const branchId = createTimestamp()
+    const branchModel = model
     const branch: Branch = {
-      id: Date.now(),
-      quote: branchTarget.quote,
-      question: branchInput,
-      answer: demoAnswerFor(`${branchInput}\n\nRegarding: “${branchTarget.quote}”`),
+      id: branchId,
+      quote,
+      question,
+      answer: '',
       open: true,
       paragraph: selection?.id === targetMessageId ? selection.paragraph : undefined,
-      model,
+      model: branchModel,
     }
+
+    const msgIdx = messages.findIndex(m => m.id === targetMessageId)
+    const contextMessages = serializeChatMessages(
+      msgIdx === -1 ? messages : messages.slice(0, msgIdx + 1),
+      { maxMessages: 4 },
+    )
+
+    const apiMessages = withNotebookSystem(activeChat.notebookId, [
+      {
+        role: 'system',
+        content: `The user highlighted this specific passage from the assistant response and is asking a quick follow-up question about it. Answer concisely and directly in context (2–5 short sentences unless detail or code is requested).\n\nHighlighted passage:\n"${quote}"`,
+      },
+      ...contextMessages,
+      { role: 'user', content: question },
+    ])
+
     updateActiveChatMessages(prev =>
       prev.map(m =>
         m.id === targetMessageId ? { ...m, branches: [...(m.branches || []), branch] } : m,
       ),
     )
-    syncDb(api.addBranch(targetMessageId, branch))
     setBranchTarget(null)
     setBranchInput('')
     setSelection(null)
+
+    void streamWithLifecycle({
+      abortRef: branchAbortRef,
+      messages: apiMessages,
+      model: branchModel,
+      effort: 'auto',
+      onStart: () => {},
+      onChunk: accumulatedText => {
+        setChats(prev =>
+          prev.map(chat =>
+            chat.id === targetChatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map(m =>
+                    m.id === targetMessageId
+                      ? {
+                          ...m,
+                          branches: m.branches?.map(b =>
+                            b.id === branchId ? { ...b, answer: accumulatedText } : b,
+                          ),
+                        }
+                      : m,
+                  ),
+                }
+              : chat,
+          ),
+        )
+      },
+      onPersist: finalAnswer => {
+        syncDb(api.addBranch(targetMessageId, { ...branch, answer: finalAnswer }))
+      },
+      onRollback: () => {
+        setChats(prev =>
+          prev.map(chat =>
+            chat.id === targetChatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map(m =>
+                    m.id === targetMessageId
+                      ? { ...m, branches: m.branches?.filter(b => b.id !== branchId) }
+                      : m,
+                  ),
+                }
+              : chat,
+          ),
+        )
+        setBranchTarget({ id: targetMessageId, quote })
+        setBranchInput(question)
+      },
+      onFinally: () => {},
+    })
   }
 
   function toggleBranch(branchId: number) {
@@ -596,6 +1094,10 @@ export default function App() {
   }
 
   function deleteBranch(branchId: number) {
+    const targetBranch = messages.flatMap(m => m.branches ?? []).find(b => b.id === branchId)
+    if (targetBranch && !targetBranch.answer) {
+      abortStreamRef(branchAbortRef, true)
+    }
     updateActiveChatMessages(prev =>
       prev.map(m => ({
         ...m,
@@ -606,45 +1108,91 @@ export default function App() {
   }
 
   function editAndResendMessage(messageId: number, newText: string) {
-    const timestamp = createTimestamp()
-    if (!activeChat) return
+    if (!activeChat || streamingMessageId !== null) return
+    const targetChatId = activeChat.id
     const idx = messages.findIndex(m => m.id === messageId)
     if (idx === -1) return
+    const previousMessages = messages
+    const timestamp = createTimestamp()
+    const before = messages.slice(0, idx)
+    const editedUser: Message = { ...messages[idx], text: newText, createdAt: timestamp }
     const newReply: Message = {
       id: timestamp + 1,
       role: 'assistant',
-      text: demoAnswerFor(newText),
+      text: '',
       createdAt: timestamp,
     }
-    updateActiveChatMessages(prev => {
-      const targetIdx = prev.findIndex(m => m.id === messageId)
-      if (targetIdx === -1) return prev
-      const before = prev.slice(0, targetIdx)
-      return [...before, { ...prev[targetIdx], text: newText, createdAt: timestamp }, newReply]
-    })
-    syncDb(
-      api.editChatMessage(activeChat.id, messageId, {
-        newText,
-        editedAt: timestamp,
-        newReply,
-      }),
+    const conversation = withNotebookSystem(
+      activeChat.notebookId,
+      serializeChatMessages([...before, editedUser], { keepLatestAttachments: true }),
     )
+
+    updateActiveChatMessages(() => [...before, editedUser, newReply])
+
+    void runMainChatStream({
+      chatId: targetChatId,
+      assistantMessageId: newReply.id,
+      conversation,
+      onPersist: (finalText, finalReasoning) => {
+        const finalReply: Message = {
+          ...newReply,
+          text: finalText,
+          reasoning: finalReasoning || undefined,
+        }
+        syncDb(
+          api.editChatMessage(targetChatId, messageId, {
+            newText,
+            editedAt: timestamp,
+            newReply: finalReply,
+          }),
+        )
+      },
+      onRollback: () => {
+        setChats(prev =>
+          prev.map(chat =>
+            chat.id === targetChatId ? { ...chat, messages: previousMessages } : chat,
+          ),
+        )
+      },
+    })
   }
 
   function regenerateMessage(messageId: number) {
-    const timestamp = createTimestamp()
+    if (!activeChat || streamingMessageId !== null) return
+    const targetChatId = activeChat.id
     const idx = messages.findIndex(m => m.id === messageId)
     if (idx === -1) return
-    const prevUserPrompt =
-      messages
-        .slice(0, idx)
-        .reverse()
-        .find(m => m.role === 'user')?.text ?? 'this topic'
-    const nextText = demoAnswerFor(`${prevUserPrompt} (${model})`)
-    updateActiveChatMessages(prev =>
-      prev.map(m => (m.id === messageId ? { ...m, text: nextText, createdAt: timestamp } : m)),
+    const historyMessages = messages.slice(0, idx)
+    if (historyMessages.length === 0) return
+
+    const previousMessages = messages
+    const timestamp = createTimestamp()
+    const conversation = withNotebookSystem(
+      activeChat.notebookId,
+      serializeChatMessages(historyMessages, { keepLatestAttachments: true }),
     )
-    syncDb(api.regenerateMessage(messageId, nextText, timestamp))
+
+    updateActiveChatMessages(prev =>
+      prev.map(m =>
+        m.id === messageId ? { ...m, text: '', reasoning: undefined, createdAt: timestamp } : m,
+      ),
+    )
+
+    void runMainChatStream({
+      chatId: targetChatId,
+      assistantMessageId: messageId,
+      conversation,
+      onPersist: finalText => {
+        syncDb(api.regenerateMessage(messageId, finalText, timestamp))
+      },
+      onRollback: () => {
+        setChats(prev =>
+          prev.map(chat =>
+            chat.id === targetChatId ? { ...chat, messages: previousMessages } : chat,
+          ),
+        )
+      },
+    })
   }
 
   function captureSelection(id: number, paragraph: number, element: HTMLElement) {
@@ -692,6 +1240,7 @@ export default function App() {
     setSidePanelOpen(true)
     setSideMaximized(false)
     setSideInput('')
+    setPendingSideAttachments([])
   }
 
   function toggleSideThreadContext() {
@@ -720,6 +1269,9 @@ export default function App() {
   }
 
   function deleteSideThread(threadId: number) {
+    if (sideThread?.id === threadId && streamingSideMessageId !== null) {
+      stopSideGenerating(true)
+    }
     const wasSaved = savedThreads.some(thread => thread.id === threadId)
     setSavedThreads(prev => prev.filter(thread => thread.id !== threadId))
     if (sideThread?.id === threadId) {
@@ -739,6 +1291,7 @@ export default function App() {
     setSidePanelOpen(true)
     setSideMaximized(false)
     setSideInput('')
+    setPendingSideAttachments([])
   }
 
   function closeSideThread() {
@@ -747,23 +1300,65 @@ export default function App() {
   }
 
   function sendSideMessage() {
-    if (!sideThread || !sideInput.trim()) return
-    const text = sideInput.trim()
-    const timestamp = Date.now()
-    const newMessages: Message[] = [
-      { id: timestamp, role: 'user', text, createdAt: timestamp },
-      {
-        id: timestamp + 1,
-        role: 'assistant',
-        text: demoAnswerFor(`${text}\n\nRegarding: “${sideThread.quote}”`),
-        createdAt: timestamp,
-      },
-    ]
-    const updatedThread: SideThread = {
-      ...sideThread,
-      messages: [...sideThread.messages, ...newMessages],
+    if (
+      !sideThread ||
+      (!sideInput.trim() && pendingSideAttachments.length === 0) ||
+      streamingSideMessageId !== null
+    ) {
+      return
     }
-    const alreadySaved = savedThreads.some(thread => thread.id === updatedThread.id)
+    const targetThread = sideThread
+    const text = sideInput.trim()
+    const sideAttachmentsToSend = pendingSideAttachments
+    const timestamp = createTimestamp()
+    const threadModel = targetThread.model ?? model
+    const includeMainContext = targetThread.includeMainContext ?? true
+    const alreadySaved = savedThreads.some(thread => thread.id === targetThread.id)
+
+    const userMsg: Message = {
+      id: timestamp,
+      role: 'user',
+      text,
+      attachments: sideAttachmentsToSend.length > 0 ? sideAttachmentsToSend : undefined,
+      createdAt: timestamp,
+    }
+    const assistantMsg: Message = {
+      id: timestamp + 1,
+      role: 'assistant',
+      text: '',
+      createdAt: timestamp,
+    }
+    const newMessages = [userMsg, assistantMsg]
+    const updatedThread: SideThread = {
+      ...targetThread,
+      messages: [...targetThread.messages, ...newMessages],
+    }
+
+    const parentChat = targetThread.chatId
+      ? chats.find(c => c.id === targetThread.chatId)
+      : activeChat
+    const mainHistory: AiChatMessage[] =
+      includeMainContext && parentChat
+        ? (() => {
+            const sourceIdx = parentChat.messages.findIndex(m => m.id === targetThread.sourceId)
+            const slice =
+              sourceIdx === -1 ? parentChat.messages : parentChat.messages.slice(0, sourceIdx + 1)
+            return serializeChatMessages(slice, { maxMessages: 8 })
+          })()
+        : []
+
+    const sideHistory = serializeChatMessages([...targetThread.messages, userMsg], {
+      keepLatestAttachments: true,
+    })
+
+    const apiMessages = withNotebookSystem(parentChat?.notebookId, [
+      {
+        role: 'system',
+        content: `This is a branched side conversation exploring the following excerpt from the main discussion:\n\n"${targetThread.quote}"`,
+      },
+      ...mainHistory,
+      ...sideHistory,
+    ])
 
     setSideThread(updatedThread)
     setSavedThreads(prev => [
@@ -771,11 +1366,88 @@ export default function App() {
       ...prev.filter(thread => thread.id !== updatedThread.id),
     ])
     setSideInput('')
+    setPendingSideAttachments([])
 
-    if (alreadySaved) {
-      syncDb(api.appendSideThreadMessages(updatedThread.id, newMessages))
-    } else {
-      syncDb(api.createSideThread(updatedThread))
+    const updateThreadReply = (nextText: string, nextReasoning: string) => {
+      const nextAssistant: Message = {
+        ...assistantMsg,
+        text: nextText,
+        reasoning: nextReasoning || undefined,
+      }
+      const nextMessages = [...targetThread.messages, userMsg, nextAssistant]
+      setSideThread(prev =>
+        prev?.id === targetThread.id ? { ...prev, messages: nextMessages } : prev,
+      )
+      setSavedThreads(prev =>
+        prev.map(thread =>
+          thread.id === targetThread.id ? { ...thread, messages: nextMessages } : thread,
+        ),
+      )
+    }
+
+    void streamWithLifecycle({
+      abortRef: sideAbortRef,
+      messages: apiMessages,
+      model: threadModel,
+      onStart: () => setStreamingSideMessageId(assistantMsg.id),
+      onChunk: updateThreadReply,
+      onPersist: (finalText, finalReasoning) => {
+        const finalAssistant: Message = {
+          ...assistantMsg,
+          text: finalText,
+          reasoning: finalReasoning || undefined,
+        }
+        const persistedMessages = [userMsg, finalAssistant]
+        if (alreadySaved) {
+          syncDb(api.appendSideThreadMessages(targetThread.id, persistedMessages))
+        } else {
+          syncDb(
+            api.createSideThread({
+              ...targetThread,
+              messages: [...targetThread.messages, ...persistedMessages],
+            }),
+          )
+        }
+      },
+      onRollback: () => {
+        setSideThread(prev => (prev?.id === targetThread.id ? targetThread : prev))
+        setSavedThreads(prev =>
+          alreadySaved
+            ? prev.map(thread => (thread.id === targetThread.id ? targetThread : thread))
+            : prev.filter(thread => thread.id !== targetThread.id),
+        )
+        setSideInput(text)
+        setPendingSideAttachments(sideAttachmentsToSend)
+      },
+      onFinally: () => setStreamingSideMessageId(null),
+    })
+  }
+
+  async function handleLogout() {
+    stopGenerating(true)
+    try {
+      await api.logout()
+    } finally {
+      for (const timer of notesSaveTimers.current.values()) {
+        window.clearTimeout(timer)
+      }
+      notesSaveTimers.current.clear()
+      setUser(null)
+      setWorkspaceLoadedUserId(null)
+      setOpenRouterModels([])
+      setAccount(false)
+      setChats([])
+      setNotebooks([])
+      setSavedThreads([])
+      setActiveChatId(null)
+      setActiveNotebookId(null)
+      setPendingAttachments([])
+      clearSideThreadState()
+      setFocusMode(false)
+      setFocusComposerOpen(false)
+      setSearch('')
+      setSearchOpen(false)
+      setNotice('')
     }
   }
 
@@ -789,9 +1461,19 @@ export default function App() {
       .catch(() => setNotice('Clipboard is unavailable in this browser.'))
   }
 
-  const matchCount = messages.filter(m =>
-    m.text.toLowerCase().includes(search.trim().toLowerCase()),
-  ).length
+  const normalizedThreadSearch = search.trim().toLowerCase()
+  const matchCount = normalizedThreadSearch
+    ? messages.filter(
+        m =>
+          m.text.toLowerCase().includes(normalizedThreadSearch) ||
+          m.branches?.some(
+            b =>
+              b.question.toLowerCase().includes(normalizedThreadSearch) ||
+              b.answer.toLowerCase().includes(normalizedThreadSearch),
+          ) ||
+          m.attachments?.some(a => a.name.toLowerCase().includes(normalizedThreadSearch)),
+      ).length
+    : 0
 
   const themeToggle = (
     <button
@@ -813,11 +1495,24 @@ export default function App() {
         darkMode ? `dark ${DARK_THEME_CLASSES}` : LIGHT_THEME_CLASSES
       }`}
     >
-      {!focusMode && (
-        <Sidebar
-          open={sidebar}
-          desktopOpen={desktopSidebar}
-          chats={chats}
+      {authChecking ? (
+        <div className="flex flex-1 items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
+          Loading Arbor…
+        </div>
+      ) : !user ? (
+        <AuthScreen darkMode={darkMode} themeToggle={themeToggle} onAuthenticated={setUser} />
+      ) : workspaceLoading ? (
+        <div className="flex flex-1 items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
+          Loading your workspace…
+        </div>
+      ) : (
+        <>
+          {!focusMode && (
+            <Sidebar
+              open={sidebar}
+              desktopOpen={desktopSidebar}
+              user={user}
+              chats={chats}
           notebooks={notebooks}
           activeChatId={activeChat?.id ?? null}
           activeNotebookId={activeNotebook?.id ?? null}
@@ -838,6 +1533,7 @@ export default function App() {
           onOpenChat={openChat}
           onTogglePinChat={togglePinChat}
           onRenameChat={renameChat}
+          onDownloadChat={downloadChat}
           onDeleteChat={deleteChat}
           onAssignChatNotebook={assignChatNotebook}
           onOpenNotebook={openNotebook}
@@ -872,18 +1568,35 @@ export default function App() {
           </button>
         )}
 
-        {!focusMode && sideThread && !sidePanelOpen && (
-          <button
-            type="button"
-            aria-label="Show branch panel"
-            title="Show branch panel"
-            onClick={() => setSidePanelOpen(true)}
-            className={`${BUTTON_CLASS} absolute right-4 ${
+        {!focusMode && (activeChat || (sideThread && !sidePanelOpen)) && (
+          <div
+            className={`absolute right-4 ${
               searchOpen && activeChat ? 'top-14' : 'top-4'
-            } z-10 flex items-center justify-center px-2.5`}
+            } z-10 flex items-center gap-1`}
           >
-            <Icon name="panel" className="rotate-180" />
-          </button>
+            {activeChat && (
+              <button
+                type="button"
+                aria-label="Download chat as Markdown"
+                title="Download chat (.md)"
+                onClick={() => downloadChat(activeChat.id)}
+                className={`${BUTTON_CLASS} flex items-center justify-center px-2.5 text-zinc-600 dark:text-zinc-300`}
+              >
+                <Icon name="download" />
+              </button>
+            )}
+            {sideThread && !sidePanelOpen && (
+              <button
+                type="button"
+                aria-label="Show branch panel"
+                title="Show branch panel"
+                onClick={() => setSidePanelOpen(true)}
+                className={`${BUTTON_CLASS} flex items-center justify-center px-2.5`}
+              >
+                <Icon name="panel" className="rotate-180" />
+              </button>
+            )}
+          </div>
         )}
 
         {searchOpen && activeChat && (
@@ -893,12 +1606,20 @@ export default function App() {
               autoFocus
               value={search}
               onChange={e => setSearch(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  setSearchOpen(false)
+                  setSearch('')
+                }
+              }}
               placeholder="Find something in this conversation..."
               aria-label="Search conversation"
               className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none"
             />
             <span className="text-xs text-zinc-500 dark:text-zinc-400">
-              {search ? `${matchCount} messages` : 'Search this thread'}
+              {search
+                ? `${matchCount} ${matchCount === 1 ? 'message' : 'messages'}`
+                : 'Search this thread'}
             </span>
             <button
               type="button"
@@ -938,7 +1659,11 @@ export default function App() {
               <ChatComposer
                 input={input}
                 model={model}
+                availableModels={openRouterModels}
+                effort={effort}
+                attachments={pendingAttachments}
                 modelOpen={modelOpen}
+                isGenerating={streamingMessageId !== null}
                 placeholder={
                   activeNotebook
                     ? `Ask inside ${activeNotebook.name}...`
@@ -953,17 +1678,34 @@ export default function App() {
                 }
                 onLeftClick={focusMode ? exitFocusMode : enterFocusMode}
                 onInputChange={setInput}
+                onAddFiles={files => void handleAddFiles(files)}
+                onRemoveAttachment={handleRemoveAttachment}
                 onSend={send}
+                onStop={() => stopGenerating()}
                 onToggleModelOpen={() => setModelOpen(prev => !prev)}
                 onSelectModel={m => {
                   setModel(m)
                   setModelOpen(false)
                 }}
+                onSelectEffort={setEffort}
               />
 
               <p className="mt-3 text-center text-[10px] font-medium tracking-[0.22em] text-zinc-400 dark:text-zinc-500">
                 ONE THOUGHT CAN GO ANYWHERE
               </p>
+
+              {!user.hasOpenRouterKey && (
+                <div className="mt-4 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setAccount(true)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-indigo-700/20 bg-indigo-600/10 px-3.5 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-600/15 dark:border-[rgba(166,183,255,0.28)] dark:bg-[rgba(166,183,255,0.12)] dark:text-[rgb(166,183,255)]"
+                  >
+                    <Icon name="settings" className="h-3.5 w-3.5" />
+                    Add your OpenRouter API key in Workspace settings to chat
+                  </button>
+                </div>
+              )}
 
               {notebooks.length > 0 && (
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
@@ -1045,7 +1787,7 @@ export default function App() {
           <>
             <div
               ref={chatScrollRef}
-              onScroll={updateScrollDownButton}
+              onScroll={updateScrollIndicators}
               className="flex-1 overflow-y-auto px-5 md:px-10"
             >
               <div className="mx-auto max-w-[760px] pb-20 pt-8">
@@ -1071,9 +1813,11 @@ export default function App() {
                     key={message.id}
                     message={message}
                     model={model}
+                    availableModels={openRouterModels}
                     search={search}
                     now={now}
                     copiedId={copiedId}
+                    isStreaming={streamingMessageId === message.id}
                     selection={selection}
                     branchTarget={branchTarget}
                     branchInput={branchInput}
@@ -1104,6 +1848,18 @@ export default function App() {
               </div>
             </div>
 
+            {(() => {
+              const userPrompts = messages.filter(m => m.role === 'user')
+              if (userPrompts.length < 2 && !showScrollDown) return null
+              return (
+                <PromptNavRail
+                  prompts={userPrompts}
+                  activePromptId={activePromptId}
+                  onJump={scrollToPrompt}
+                />
+              )
+            })()}
+
             {showScrollDown && (
               <button
                 type="button"
@@ -1122,7 +1878,11 @@ export default function App() {
                   <ChatComposer
                     input={input}
                     model={model}
+                    availableModels={openRouterModels}
+                    effort={effort}
+                    attachments={pendingAttachments}
                     modelOpen={modelOpen}
+                    isGenerating={streamingMessageId !== null}
                     composeRef={compose}
                     modelPickerRef={modelPickerRef}
                     leftIcon={focusMode ? 'close' : 'expand'}
@@ -1130,12 +1890,16 @@ export default function App() {
                     leftTitle={focusMode ? 'Hide chat bar (Esc)' : 'Focus mode (Ctrl+Shift+F)'}
                     onLeftClick={focusMode ? () => setFocusComposerOpen(false) : enterFocusMode}
                     onInputChange={setInput}
+                    onAddFiles={files => void handleAddFiles(files)}
+                    onRemoveAttachment={handleRemoveAttachment}
                     onSend={send}
+                    onStop={() => stopGenerating()}
                     onToggleModelOpen={() => setModelOpen(prev => !prev)}
                     onSelectModel={m => {
                       setModel(m)
                       setModelOpen(false)
                     }}
+                    onSelectEffort={setEffort}
                   />
                 </div>
               </footer>
@@ -1170,15 +1934,27 @@ export default function App() {
 
         {notice && (
           <div
-            role="status"
-            className="absolute left-5 right-5 top-24 z-40 mx-auto flex max-w-xl items-center gap-4 rounded-xl border border-[#cbd8bd] bg-[#edf4e6] p-4 text-sm shadow-md"
+            role="alert"
+            className="absolute left-5 right-5 top-20 z-40 mx-auto flex max-w-xl items-center gap-3 rounded-xl border border-black/10 bg-white px-4 py-3 text-sm text-zinc-800 shadow-lg dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-100"
           >
-            {notice}
+            <span className="min-w-0 flex-1">{notice}</span>
+            {(!user.hasOpenRouterKey || notice.toLowerCase().includes('api key')) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotice('')
+                  setAccount(true)
+                }}
+                className="shrink-0 cursor-pointer rounded-lg bg-indigo-600/10 px-3 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-600/15 dark:bg-[rgba(166,183,255,0.16)] dark:text-[rgb(166,183,255)]"
+              >
+                Workspace settings
+              </button>
+            )}
             <button
               type="button"
               aria-label="Dismiss notice"
               onClick={() => setNotice('')}
-              className={`${BUTTON_CLASS} ml-auto px-2`}
+              className={`${BUTTON_CLASS} shrink-0 px-2`}
             >
               <Icon name="close" />
             </button>
@@ -1190,15 +1966,21 @@ export default function App() {
         <SideThreadPanel
           sideThread={sideThread}
           model={model}
+          availableModels={openRouterModels}
           sideInput={sideInput}
+          attachments={pendingSideAttachments}
           now={now}
           branchStorageError={branchStorageError}
           maximized={sideMaximized}
+          streamingMessageId={streamingSideMessageId}
           composeRef={sideCompose}
           endRef={sideEnd}
           themeToggle={themeToggle}
           onInputChange={setSideInput}
+          onAddFiles={files => void handleAddSideFiles(files)}
+          onRemoveAttachment={handleRemoveSideAttachment}
           onSend={sendSideMessage}
+          onStop={() => stopSideGenerating()}
           onChangeModel={changeSideThreadModel}
           onToggleContext={toggleSideThreadContext}
           onToggleMaximize={() => setSideMaximized(prev => !prev)}
@@ -1249,13 +2031,18 @@ export default function App() {
         </div>
       )}
 
-      {account && (
-        <WorkspaceModal
-          dialogRef={dialog}
-          darkMode={darkMode}
-          onToggleTheme={() => setDarkMode(value => !value)}
-          onClose={() => setAccount(false)}
-        />
+          {account && (
+            <WorkspaceModal
+              dialogRef={dialog}
+              darkMode={darkMode}
+              user={user}
+              onUserUpdate={setUser}
+              onLogout={handleLogout}
+              onToggleTheme={() => setDarkMode(value => !value)}
+              onClose={() => setAccount(false)}
+            />
+          )}
+        </>
       )}
     </div>
   )
