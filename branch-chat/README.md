@@ -1,32 +1,25 @@
-# React + TypeScript + Vite
+# Arbor
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+> **A small thought. Endless directions.**
 
-Currently, two official plugins are available:
+Arbor is a local-first branching AI chat app. Instead of derailing your main thread every time you have a quick follow-up question, you can branch directly from any paragraph while keeping your original conversation clean.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+---
 
-## React Compiler
+## Features
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **Inline Ask & Side Branches:** Highlight any text to ask a quick inline question under a paragraph, or open a resizable Side Branch panel with an independent model and a **Main context: On / Quote only** toggle.
+- **OpenRouter BYOK + Dynamic Model Picker:** Uses a single OpenRouter API key (`sk-or-v1-...`) for **Free** (`openrouter/free`), **ChatGPT**, **Claude**, **Gemini**, and live search across 300+ OpenRouter models—with streaming replies, reasoning effort controls, and a Stop button.
+- **Notebooks:** Organize chats into Notebooks and save project notes/instructions that guide the AI automatically across main chats and branches.
+- **Pictures, PDFs & Documents:** Attach images, PDFs, and text/code files via upload, drag-and-drop, or `Ctrl+V` screenshot paste in both main chats and branches.
+- **Fast Navigation & Export:** Jump between prompts with the right-edge dot rail, search across chats and branches, switch between light/dark themes, and export any conversation (with branches) as Markdown (`.md`).
+- **Local & Private:** Accounts, chats, and AES-256-GCM encrypted API keys stay on your own machine in SQLite (`node:sqlite`).
 
-## Expanding the Oxlint configuration
+---
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+## Tech Stack
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+React, TypeScript, Tailwind CSS, Express, Node.js (`node:sqlite` + `node:crypto`), OpenRouter API.
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+---
+
